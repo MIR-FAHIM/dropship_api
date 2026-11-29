@@ -229,7 +229,8 @@ class FacebookConnectController extends Controller
         Log::info('Facebook data deletion request handled', ['confirmation_code' => $code]);
 
         return response()->json([
-            'url' => rtrim((string) config('services.facebook.frontend_return_url'), '/') . '?deletion=' . $code,
+            // Public page (no login) where the person sees that the request was received.
+            'url' => rtrim((string) config('services.facebook.deletion_status_url'), '/') . '?code=' . $code,
             'confirmation_code' => $code,
         ]);
     }

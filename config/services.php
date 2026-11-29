@@ -56,6 +56,9 @@ return [
         'redirect_uri' => env('FACEBOOK_REDIRECT_URI', rtrim((string) env('APP_URL'), '/') . '/api/facebook/connect/callback'),
         // Where the dropshipper lands back after Facebook (the panel's Facebook page).
         'frontend_return_url' => env('FACEBOOK_FRONTEND_RETURN_URL', 'https://resellerbrain.com/app/facebook-pages'),
+        // Public data deletion page: the Data Deletion Instructions URL in the Meta app, and the status link
+        // returned to Meta after a deletion request.
+        'deletion_status_url' => env('FACEBOOK_DELETION_STATUS_URL', 'https://resellerbrain.com/data-deletion'),
         // Optional Facebook Login for Business configuration id (when set, used instead of scopes).
         'config_id' => env('FACEBOOK_LOGIN_CONFIG_ID'),
         'scopes' => ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],

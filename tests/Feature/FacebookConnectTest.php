@@ -193,7 +193,8 @@ class FacebookConnectTest extends TestCase
         $payload = rtrim(strtr(base64_encode(json_encode(['user_id' => 'FBUSER1', 'algorithm' => 'HMAC-SHA256'])), '+/', '-_'), '=');
         $sig = rtrim(strtr(base64_encode(hash_hmac('sha256', $payload, 'app-secret', true)), '+/', '-_'), '=');
         $this->postJson('/api/facebook/data-deletion', ['signed_request' => "bad.{$payload}"])->assertStatus(400);
-        $this->postJson('/api/facebook/data-deletion', ['signed_request' => "{$sig}.{$payload}"])->assertOk()->assertJsonStructure(['url', 'confirmation_code']);
+        $this->postJson('/api/facebook/data-deletion', ['signed_request' => "{$sig}.{$payload}"])->assertOk()->assertJsonStructure(['url', 'confirmation_code'])
+            ->assertJsonPath('url', fn ($url) => str_starts_with($url, 'https://resellerbrain.com/data-deletion?code='));
         $this->assertNull(FacebookAccount::first()->access_token);
     }
 }
