@@ -10,6 +10,8 @@ class Product extends Model
 {
     use HasFactory;
 
+    protected $appends = ['star_rating', 'star_rating_source'];
+
     // ✅ Mass assignable fields
     protected $fillable = [
         'name',
@@ -186,6 +188,43 @@ public function productDiscount()
     {
         return $this->photos ? explode(',', $this->photos) : [];
     }
+    /**
+     * Star shown on product cards and details (1–5; 1 = low-budget product).
+     * The admin's star (products.rating) wins. If the admin has not set one, the average of
+     * active reviews is used when the query loaded it (review_avg), otherwise 4.
+     */
+    public const DEFAULT_STAR = 4;
+
+    public function activeReviews()
+    {
+        return $this->hasMany(Review::class, 'product_id')->where('status', 1);
+    }
+
+    public function getStarRatingAttribute(): int
+    {
+        return $this->starRatingInfo()[0];
+    }
+
+    public function getStarRatingSourceAttribute(): string
+    {
+        return $this->starRatingInfo()[1];
+    }
+
+    private function starRatingInfo(): array
+    {
+        $admin = (int) round((float) ($this->attributes['rating'] ?? 0));
+        if ($admin >= 1 && $admin <= 5) {
+            return [$admin, 'admin'];
+        }
+
+        $avg = (float) ($this->attributes['review_avg'] ?? 0);
+        if ($avg > 0) {
+            return [max(1, min(5, (int) round($avg))), 'reviews'];
+        }
+
+        return [self::DEFAULT_STAR, 'default'];
+    }
+
     public function averageReview()
     {
         return $this->hasOne(Review::class, 'product_id')

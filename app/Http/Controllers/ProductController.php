@@ -244,7 +244,6 @@ class ProductController extends Controller
                 'slug' => ['nullable', 'string', 'max:255', 'unique:products,slug'],
                 'refundable' => ['nullable', 'boolean'],
                 'earn_point' => ['nullable', 'integer'],
-                'rating' => ['nullable', 'numeric'],
                 'barcode' => ['nullable', 'string', 'max:255'],
                 'digital' => ['nullable', 'boolean'],
                 'auction_product' => ['nullable', 'boolean'],
@@ -336,7 +335,7 @@ class ProductController extends Controller
                 'slug' => $slug,
                 'refundable' => !empty($validated['refundable']) ? 1 : 0,
                 'earn_point' => $validated['earn_point'] ?? 0.00,
-                'rating' => $validated['rating'] ?? 0.00,
+                'rating' => 0.00, // star is set only by admin: PATCH /products/{id}/star-rating
                 'barcode' => $validated['barcode'] ?? null,
                 'digital' => !empty($validated['digital']) ? 1 : 0,
                 'auction_product' => !empty($validated['auction_product']) ? 1 : 0,
@@ -455,7 +454,7 @@ class ProductController extends Controller
     public function listProducts(Request $request)
     {
         try {
-            $query = Product::query()->with(['primaryImage', 'images', 'category',
+            $query = Product::query()->withAvg('activeReviews as review_avg', 'star_count')->with(['primaryImage', 'images', 'category',
               'subCategory', 'vendor.division',
               'vendor.district', 'brand', 'productDiscount'])
                 // clicks_count: shown under the product name on the admin products list.
@@ -520,7 +519,7 @@ class ProductController extends Controller
     public function listHomeProducts(Request $request)
     {
         try {
-            $query = Product::query()->with([
+            $query = Product::query()->withAvg('activeReviews as review_avg', 'star_count')->with([
                 'primaryImage',
                 'images',
                 'category',
@@ -596,7 +595,7 @@ class ProductController extends Controller
         try {
             $query = Product::query()
                 ->where('featured', 1)
-                ->with(['primaryImage', 'images', 'category', 'subCategory', 'vendor.division', 'vendor.district', 'brand', 'productDiscount']);
+                ->withAvg('activeReviews as review_avg', 'star_count')->with(['primaryImage', 'images', 'category', 'subCategory', 'vendor.division', 'vendor.district', 'brand', 'productDiscount']);
 
             if ($request->filled('is_active')) {
                 $query->where('is_active', (int) $request->is_active);
@@ -637,7 +636,7 @@ class ProductController extends Controller
     public function listTodayDealProducts(Request $request)
     {
         try {
-            $query = Product::query()->with(['primaryImage', 'images', 'category', 'subCategory', 'vendor.division', 'vendor.district', 'brand', 'productDiscount']);
+            $query = Product::query()->withAvg('activeReviews as review_avg', 'star_count')->with(['primaryImage', 'images', 'category', 'subCategory', 'vendor.division', 'vendor.district', 'brand', 'productDiscount']);
 
 
 
@@ -688,7 +687,7 @@ class ProductController extends Controller
     public function getProductDetails($id, Request $request)
     {
         try {
-            $product = Product::with([
+            $product = Product::withAvg('activeReviews as review_avg', 'star_count')->with([
                 'images.image',
                 'vendor.division',
                 'vendor.district',
@@ -834,7 +833,6 @@ class ProductController extends Controller
                 'refundable' => ['sometimes', 'nullable', 'boolean'],
                 'show_home' => ['sometimes', 'nullable', 'boolean'],
                 'earn_point' => ['sometimes', 'nullable', 'integer'],
-                'rating' => ['sometimes', 'nullable', 'numeric'],
                 'barcode' => ['sometimes', 'nullable', 'string', 'max:255'],
                 'digital' => ['sometimes', 'nullable', 'boolean'],
                 'auction_product' => ['sometimes', 'nullable', 'boolean'],
@@ -1027,7 +1025,7 @@ class ProductController extends Controller
     public function listCategoryProducts(Request $request)
     {
         try {
-            $query = Product::query()->with([
+            $query = Product::query()->withAvg('activeReviews as review_avg', 'star_count')->with([
                 'primaryImage',
                 'vendor.division',
                 'vendor.district',
@@ -1120,5 +1118,35 @@ class ProductController extends Controller
         $product->save();
 
         return $this->success('Product approval status updated', $product);
+    }
+
+    /**
+     * PATCH /products/{id}/star-rating (admin, product manager)
+     * Sets the star shown to sellers on product cards and details.
+     * rating: 5, 4, 3, 2, 1 (1 = low-budget product), or 0 to go back to automatic
+     * (average of reviews, otherwise 4 stars).
+     */
+    public function setStarRating(Request $request, $id)
+    {
+        $product = Product::find($id);
+        if (!$product) {
+            return $this->failed('Product not found', null, 404);
+        }
+
+        $validated = $request->validate([
+            'rating' => ['required', 'integer', Rule::in([0, 1, 2, 3, 4, 5])],
+        ]);
+
+        $product->rating = $validated['rating'];
+        $product->save();
+
+        $product = Product::withAvg('activeReviews as review_avg', 'star_count')->find($product->id);
+
+        return $this->success('Product star updated', [
+            'id' => $product->id,
+            'rating' => (int) $product->rating,
+            'star_rating' => $product->star_rating,
+            'star_rating_source' => $product->star_rating_source,
+        ]);
     }
 }
