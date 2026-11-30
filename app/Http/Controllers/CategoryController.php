@@ -190,27 +190,49 @@ class CategoryController extends Controller
     }
 
 
-        public function getCategoryWithAllChildren()
+    /**
+     * Full category tree. Each node has:
+     * products_count (own), children_count (direct), descendants_count, total_products_count (own + all below).
+     * ?include_orphans=1 (admin tree view) also lists categories whose parent no longer exists, at the top level.
+     */
+    public function getCategoryWithAllChildren(Request $request)
     {
         try {
+            // One query for every product count instead of one per category.
             $categories = Category::with('banner', 'icon')
+                ->withCount('products')
                 ->orderByRaw('COALESCE(order_level, 999999) asc')
                 ->get();
 
-            $byParent = $categories->groupBy(function ($category) {
-                return $category->parent_id ?? 0;
+            $ids = $categories->pluck('id')->flip();
+            $includeOrphans = $request->boolean('include_orphans');
+
+            $byParent = $categories->groupBy(function ($category) use ($ids, $includeOrphans) {
+                $parentId = (int) ($category->parent_id ?? 0);
+                if ($includeOrphans && $parentId !== 0 && !isset($ids[$parentId])) {
+                    return 0;
+                }
+                return $parentId;
             });
 
-            $buildTree = function ($parentId) use (&$buildTree, $byParent) {
-                $children = $byParent->get($parentId, collect());
+            $visited = [];
+            $buildTree = function ($parentId) use (&$buildTree, &$visited, $byParent) {
+                return $byParent->get($parentId, collect())
+                    ->reject(fn ($category) => isset($visited[$category->id])) // guards against parent loops
+                    ->map(function ($category) use (&$buildTree, &$visited) {
+                        $visited[$category->id] = true;
+                        $nested = $buildTree($category->id)->values();
 
-                return $children->map(function ($category) use (&$buildTree) {
-                    $nested = $buildTree($category->id);
-                    $category->setRelation('children', $nested);
-                    $categoryArray = $category->toArray();
-                    $categoryArray['products_count'] = $category->products()->count();
-                    return $categoryArray;
-                });
+                        $categoryArray = $category->toArray();
+                        $categoryArray['children'] = $nested->all();
+                        $categoryArray['products_count'] = (int) $category->products_count;
+                        $categoryArray['children_count'] = $nested->count();
+                        $categoryArray['descendants_count'] = $nested->count() + $nested->sum('descendants_count');
+                        $categoryArray['total_products_count'] = (int) $category->products_count + (int) $nested->sum('total_products_count');
+
+                        return $categoryArray;
+                    })
+                    ->values();
             };
 
             $tree = $buildTree(0);
