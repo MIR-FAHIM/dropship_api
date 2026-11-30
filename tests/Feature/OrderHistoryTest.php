@@ -397,8 +397,13 @@ class OrderHistoryTest extends TestCase
         $headers = $this->headers($this->vendorUser);
         $listIds = collect($this->getJson('/api/orders/vendor/'.$this->vendor->id.'?per_page=100', $headers)
             ->assertOk()->json('data.data'))->pluck('id');
-        $historyIds = collect($this->getJson('/api/vendor/orders/history/orders?product_id='.$this->product->id.'&per_page=100', $headers)
-            ->assertOk()->json('data.orders.data'))->pluck('order_id');
+        $historyOrders = collect($this->getJson('/api/vendor/orders/history/orders?product_id='.$this->product->id.'&per_page=100', $headers)
+            ->assertOk()->json('data.orders.data'));
+        $historyIds = $historyOrders->pluck('order_id');
+
+        // Live Track needs the consignment ID in the history rows too.
+        $this->assertSame('CB-123', $historyOrders->firstWhere('order_id', $cancelledAtCourier->id)['consignment_id']);
+        $this->assertNull($historyOrders->firstWhere('order_id', $confirmed->id)['consignment_id']);
 
         foreach ([$listIds, $historyIds] as $ids) {
             $this->assertNotContains($pending->id, $ids, 'Pending order is not assigned to the vendor yet');

@@ -114,9 +114,13 @@ class OrderHistoryService
             ->paginate((int) ($filters[$perPageName] ?? 20), ['*'], $pageName, (int) ($filters[$pageName] ?? 1));
         $orderIds = $page->getCollection()->pluck('order_id');
         // Explicit projections avoid Order's consignment accessors and unrelated vendor items.
+        // Consignment for Live Track: the assigned CarryBee parcel, else the latest one CarryBee reported.
         $orders = DB::table('orders as o')->leftJoin('order_statuses as os', 'os.id', '=', 'o.status')
+            ->leftJoin('delivery_assigned_infos as dai', 'dai.order_id', '=', 'o.id')
             ->whereIn('o.id', $orderIds)
-            ->get(['o.id', 'o.order_number', 'o.status', 'o.payment_status', 'os.name as status_name', 'os.type as status_type'])
+            ->select(['o.id', 'o.order_number', 'o.status', 'o.payment_status', 'os.name as status_name', 'os.type as status_type'])
+            ->selectRaw("COALESCE(NULLIF(TRIM(dai.consignment_id), ''), (SELECT cwe.consignment_id FROM carrybee_webhook_events cwe WHERE cwe.order_id = o.id AND TRIM(cwe.consignment_id) <> '' ORDER BY cwe.id DESC LIMIT 1)) AS consignment_id")
+            ->get()
             ->keyBy('id');
         $items = (clone $base)->whereIn('oi.order_id', $orderIds)->select('oi.*')->orderBy('oi.id')->get();
         $shops = $this->shops($items->pluck('shop_id'));
@@ -151,6 +155,7 @@ class OrderHistoryService
                     'id' => (int) $order->status, 'name' => $order->status_name, 'type' => $order->status_type,
                 ],
                 'payment_status' => $order?->payment_status,
+                'consignment_id' => $order?->consignment_id ?: null,
                 'quantity' => (int) $row->total_quantity,
                 'subtotal' => $this->price($row->total_product_sales),
                 'items' => $itemsByOrder->get($row->order_id, collect())->values(),
