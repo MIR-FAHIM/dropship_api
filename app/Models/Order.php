@@ -26,6 +26,13 @@ class Order extends Model
                 $order->marketer_client_id = MarketerClient::attributionFor($order->user_id);
             }
         });
+
+        // Partner stores (AddaBuy etc.) hear about their orders' status changes.
+        static::updated(function (Order $order) {
+            if ($order->wasChanged('status') || $order->wasChanged('payment_status')) {
+                \App\Service\PartnerWebhookService::orderStatusChanged($order);
+            }
+        });
     }
 
     protected $fillable = [

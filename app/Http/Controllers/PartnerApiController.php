@@ -19,6 +19,29 @@ use Illuminate\Support\Str;
 
 class PartnerApiController extends Controller
 {
+    private const PRODUCT_RELATIONS = [
+        'primaryImage', 'images.image', 'category', 'productAttributes.attribute', 'productAttributes.value',
+    ];
+
+    /** Delivery charge the partner's customer pays: 70 inside Dhaka, 130 elsewhere (same as the panel). */
+    public const DELIVERY_INSIDE_DHAKA = 70.0;
+    public const DELIVERY_OUTSIDE_DHAKA = 130.0;
+
+    /** Dropshippers pay the 1% COD charge out of their profit. */
+    public const COD_RATE = 0.01;
+
+    public static function deliveryChargeFor(?string $district): float
+    {
+        return ($district && stripos($district, 'dhaka') !== false)
+            ? self::DELIVERY_INSIDE_DHAKA
+            : self::DELIVERY_OUTSIDE_DHAKA;
+    }
+
+    private function isOrderable(Product $product): bool
+    {
+        return (int) $product->published === 1 && (int) $product->approved === 1;
+    }
+
     /**
      * Standard JSON success response
      */
@@ -109,11 +132,25 @@ class PartnerApiController extends Controller
         }
 
         $wholesalePrice = (float) ($product->admin_price > 0 ? $product->admin_price : $product->unit_price);
-        $maxResellPrice = (float) ($product->max_resell_price > 0 ? $product->max_resell_price : ($wholesalePrice * 1.5));
-        $suggestedPrice = (float) ($product->unit_price > 0 ? $product->unit_price : ($wholesalePrice * 1.3));
+        $maxResellPrice = (float) ($product->max_resell_price > $wholesalePrice ? $product->max_resell_price : round($wholesalePrice * 1.5, 2));
+        // unit_price is the vendor's price, so it is never shown to partners.
+        $suggestedPrice = round(min($maxResellPrice, $wholesalePrice * 1.3), 2);
+
+        $variants = $product->relationLoaded('productAttributes')
+            ? $product->productAttributes->map(fn ($attr) => [
+                'id' => $attr->id, // send this as items.*.attribute_id when ordering
+                'attribute_id' => $attr->attribute_id,
+                'attribute' => $attr->attribute?->name,
+                'value' => $attr->value?->value,
+                'color_code' => $attr->value?->color_code,
+                'stock' => (int) $attr->stock,
+                'is_active' => (bool) $attr->is_active,
+            ])->values()->all()
+            : [];
 
         return [
             'id' => $product->id,
+            'available' => $this->isOrderable($product) && (int) $product->current_stock > 0,
             'name' => $product->name,
             'slug' => $product->slug,
             'sku' => $product->sku,
@@ -132,14 +169,8 @@ class PartnerApiController extends Controller
                 'name' => $product->category->name,
                 'slug' => $product->category->slug ?? null,
             ] : null,
-            'attributes' => $product->relationLoaded('productAttributes') 
-                ? $product->productAttributes->map(fn($attr) => [
-                    'id' => $attr->id,
-                    'attribute_id' => $attr->attribute_id,
-                    'values' => $attr->values,
-                    'price' => (float) $attr->price,
-                ]) 
-                : [],
+            'variants' => $variants,
+            'attributes' => $variants, // older name, kept for existing clients
             'updated_at' => $product->updated_at?->toIso8601String(),
         ];
     }
@@ -212,9 +243,25 @@ class PartnerApiController extends Controller
      */
     public function products(Request $request): JsonResponse
     {
+        // Sync check for products the partner already holds: ?ids=1,2,3 (max 100).
+        // Answers even for products that are out of stock, unpublished or deleted,
+        // so the partner can hide them.
+        if ($request->filled('ids')) {
+            $ids = collect(explode(',', (string) $request->input('ids')))
+                ->map(fn ($v) => (int) trim($v))->filter(fn ($v) => $v > 0)->unique()->take(100)->values();
+
+            $found = Product::with(self::PRODUCT_RELATIONS)->whereIn('id', $ids)->get()
+                ->filter(fn (Product $p) => $this->isOrderable($p));
+
+            return $this->success('Products retrieved successfully', [
+                'products' => $found->map(fn ($p) => $this->formatProduct($p))->values(),
+                'unavailable_ids' => $ids->diff($found->pluck('id'))->values(),
+            ]);
+        }
+
         try {
             $query = Product::query()
-                ->with(['primaryImage', 'images.image', 'category', 'productAttributes'])
+                ->with(self::PRODUCT_RELATIONS)
                 ->where('published', 1)
                 ->where('approved', 1);
 
@@ -265,7 +312,7 @@ class PartnerApiController extends Controller
      */
     public function productDetails(Request $request, string|int $id): JsonResponse
     {
-        $product = Product::with(['primaryImage', 'images.image', 'category', 'productAttributes'])
+        $product = Product::with(self::PRODUCT_RELATIONS)
             ->where('published', 1)
             ->where('approved', 1)
             ->where(function ($q) use ($id) {
@@ -296,18 +343,20 @@ class PartnerApiController extends Controller
         $dropshipper = $request->get('partner_user');
 
         $validator = Validator::make($request->all(), [
-            'external_order_id' => 'required|string|max:100',
+            'external_order_id' => 'required|string|max:100|regex:/^[A-Za-z0-9._\-]+$/',
             'customer_name' => 'required|string|max:191',
             'customer_phone' => 'required|string|max:20',
             'shipping_address' => 'required|string|max:500',
             'district' => 'nullable|string|max:100',
             'zone' => 'nullable|string|max:100',
             'area' => 'nullable|string|max:100',
-            'shipping_fee' => 'required|numeric|min:0',
+            // Ignored: the delivery charge is set by ResellerBrain (70 inside Dhaka, 130 elsewhere).
+            'shipping_fee' => 'nullable|numeric|min:0',
             'note' => 'nullable|string|max:500',
-            'items' => 'required|array|min:1',
-            'items.*.product_id' => 'required|integer|exists:products,id',
-            'items.*.quantity' => 'required|integer|min:1',
+            'pay_advance_from_wallet' => 'nullable|boolean',
+            'items' => 'required|array|min:1|max:50',
+            'items.*.product_id' => 'required|integer',
+            'items.*.quantity' => 'required|integer|min:1|max:1000',
             'items.*.selling_price' => 'required|numeric|min:0',
             'items.*.attribute_id' => 'nullable|integer',
         ]);
@@ -319,9 +368,9 @@ class PartnerApiController extends Controller
         $validated = $validator->validated();
         $externalOrderId = $validated['external_order_id'];
 
-        // Prevent duplicate processing of the same external order ID from this store
+        // The same external order is never booked twice (safe to retry).
         $existingOrder = Order::where('user_id', $dropshipper->id)
-            ->where('note', 'like', "%[ExtOrder:{$externalOrderId}]%")
+            ->where('note', 'like', '%[ExtOrder:' . $externalOrderId . ']%')
             ->first();
 
         if ($existingOrder) {
@@ -331,54 +380,58 @@ class PartnerApiController extends Controller
             ], 409);
         }
 
+        $accounting = app(\App\Service\OrderAccountingService::class);
+
         try {
             DB::beginTransaction();
 
-            // Fetch products with exclusive lock for stock safety
             $productIds = collect($validated['items'])->pluck('product_id')->unique()->all();
             $products = Product::whereIn('id', $productIds)->lockForUpdate()->get()->keyBy('id');
 
             $itemsData = [];
             $sellingSubtotal = 0.0;
-            $resellerProfit = 0.0;
+            $baseCost = 0.0;
             $primaryVendorId = null;
 
             foreach ($validated['items'] as $item) {
-                $productId = $item['product_id'];
+                $productId = (int) $item['product_id'];
                 $qty = (int) $item['quantity'];
-                $sellingPrice = (float) $item['selling_price'];
+                $sellingPrice = round((float) $item['selling_price'], 2);
                 $attributeId = $item['attribute_id'] ?? null;
 
                 $product = $products->get($productId);
-                if (!$product) {
+                if (!$product || !$this->isOrderable($product)) {
                     DB::rollBack();
-                    return $this->failed("Product ID {$productId} not found", null, 404);
+                    return $this->failed("Product ID {$productId} is not available.", ['product_id' => $productId], 422);
                 }
 
-                // Check stock
-                if ($product->current_stock < $qty) {
+                if ((int) $product->current_stock < $qty) {
                     DB::rollBack();
-                    return $this->failed("Insufficient stock for product '{$product->name}'. Available: {$product->current_stock}, Requested: {$qty}", null, 422);
+                    return $this->failed("Insufficient stock for product '{$product->name}'. Available: {$product->current_stock}, Requested: {$qty}", ['product_id' => $productId], 422);
                 }
 
-                // Wholesale base cost
+                if ($attributeId) {
+                    $variant = \App\Models\ProductAttribute::where('id', $attributeId)
+                        ->where('product_id', $product->id)
+                        ->first();
+                    if (!$variant || !$variant->is_active) {
+                        DB::rollBack();
+                        return $this->failed("Variant {$attributeId} is not available for '{$product->name}'.", ['product_id' => $productId], 422);
+                    }
+                }
+
                 $adminPrice = (float) ($product->admin_price > 0 ? $product->admin_price : $product->unit_price);
 
-                // Selling price protection
                 if ($sellingPrice < $adminPrice) {
                     DB::rollBack();
-                    return $this->failed("Selling price ({$sellingPrice} ৳) for '{$product->name}' cannot be lower than ResellerBrain wholesale cost ({$adminPrice} ৳).", null, 422);
+                    return $this->failed("Selling price ({$sellingPrice} ৳) for '{$product->name}' cannot be lower than ResellerBrain wholesale cost ({$adminPrice} ৳).", ['product_id' => $productId], 422);
                 }
 
-                if (!$primaryVendorId) {
-                    $primaryVendorId = $product->vendor_id;
-                }
+                $primaryVendorId ??= $product->vendor_id;
 
                 $lineTotal = round($sellingPrice * $qty, 2);
-                $lineProfit = round(($sellingPrice - $adminPrice) * $qty, 2);
-
                 $sellingSubtotal += $lineTotal;
-                $resellerProfit += $lineProfit;
+                $baseCost += round($adminPrice * $qty, 2);
 
                 $itemsData[] = [
                     'product' => $product,
@@ -386,21 +439,38 @@ class PartnerApiController extends Controller
                     'selling_price' => $sellingPrice,
                     'admin_price' => $adminPrice,
                     'line_total' => $lineTotal,
-                    'line_profit' => $lineProfit,
+                    'line_profit' => round(($sellingPrice - $adminPrice) * $qty, 2),
                     'attribute_id' => $attributeId,
                 ];
             }
 
-            $shippingFee = (float) $validated['shipping_fee'];
+            // Same money rules as a panel order: the customer pays products + delivery charge,
+            // the dropshipper's profit = products − wholesale − 1% COD.
+            $shippingFee = self::deliveryChargeFor($validated['district'] ?? null);
             $totalCollectableCod = round($sellingSubtotal + $shippingFee, 2);
+            $codFee = round($totalCollectableCod * self::COD_RATE, 2);
+            $resellerProfit = round($sellingSubtotal - $baseCost - $codFee, 2);
 
-            // Generate clean human-readable order number
+            if ($resellerProfit < 0) {
+                DB::rollBack();
+                return $this->failed('Selling prices do not cover the wholesale cost plus the 1% COD charge.', [
+                    'selling_subtotal' => round($sellingSubtotal, 2),
+                    'wholesale_total' => round($baseCost, 2),
+                    'cod_fee' => $codFee,
+                ], 422);
+            }
+
+            // Spread the COD charge over the lines so line profits add up to the order profit.
+            $lineProfitSum = array_sum(array_column($itemsData, 'line_profit'));
+            foreach ($itemsData as $i => $line) {
+                $share = $lineProfitSum > 0 ? $line['line_profit'] / $lineProfitSum : 1 / count($itemsData);
+                $itemsData[$i]['line_profit'] = round($line['line_profit'] - $codFee * $share, 2);
+            }
+
             $orderNumber = 'ORD-P' . $store->id . '-' . date('Ymd') . '-' . strtoupper(Str::random(5));
 
-            // Formulate white-label store note
             $storeAnnotation = "[Store:{$store->store_name}][ExtOrder:{$externalOrderId}]";
             $customNote = !empty($validated['note']) ? ' | ' . trim($validated['note']) : '';
-            $finalNote = $storeAnnotation . $customNote;
 
             $order = Order::create([
                 'user_id' => $dropshipper->id,
@@ -421,13 +491,12 @@ class PartnerApiController extends Controller
                 'shipping_fee' => $shippingFee,
                 'discount' => 0.0,
                 'total' => $totalCollectableCod,
-                'reseller_profit' => round($resellerProfit, 2),
+                'reseller_profit' => $resellerProfit,
                 'vendor_id' => $primaryVendorId,
 
-                'note' => $finalNote,
+                'note' => $storeAnnotation . $customNote,
             ]);
 
-            // Create OrderStatusHistory
             OrderStatusHistory::create([
                 'order_id' => $order->id,
                 'status_id' => 1,
@@ -436,7 +505,7 @@ class PartnerApiController extends Controller
                 'source' => \App\Models\OrderStatusHistory::SOURCE_SYSTEM,
             ]);
 
-            // Create line items & decrement stock
+            // Stock is not reserved at "Pending", same as panel orders.
             foreach ($itemsData as $item) {
                 $p = $item['product'];
 
@@ -456,9 +525,25 @@ class PartnerApiController extends Controller
                     'status' => 1,
                     'note' => "Partner Ext-Order: {$externalOrderId}",
                 ]);
+            }
 
-                // Decrement stock
-                $p->decrement('current_stock', $item['qty']);
+            // 130/70 reliability deposit while the account has fewer than 5 completed orders.
+            $eligibility = $accounting->checkAdvanceEligibility($dropshipper->id);
+            $advanceAmount = $eligibility['requires_advance'] ? $shippingFee : 0.0;
+            $advanceStatus = 'none';
+
+            if ($advanceAmount > 0 && !empty($validated['pay_advance_from_wallet'])) {
+                $accounting->payAdvanceFromWallet($order, $advanceAmount);
+                $advanceStatus = 'approved';
+            } elseif ($advanceAmount > 0) {
+                $accounting->processOrderBooking($order, [
+                    'amount' => $advanceAmount,
+                    'status' => 'pending',
+                    'recipient' => 'platform',
+                ]);
+                $advanceStatus = 'pending';
+            } else {
+                $accounting->processOrderBooking($order, ['amount' => 0.00, 'status' => 'none', 'recipient' => 'none']);
             }
 
             DB::commit();
@@ -468,14 +553,23 @@ class PartnerApiController extends Controller
                 'external_order_id' => $externalOrderId,
                 'status' => 'Pending',
                 'customer_name' => $order->customer_name,
-                'total_cod' => $order->total,
-                'reseller_profit' => $order->reseller_profit,
+                'delivery_charge' => $shippingFee,
+                'total_cod' => (float) $order->total,
+                'cod_fee' => $codFee,
+                'reseller_profit' => (float) $order->reseller_profit,
+                'advance_required' => $advanceAmount > 0,
+                'advance_amount' => $advanceAmount,
+                'advance_status' => $advanceStatus,
                 'items_count' => count($itemsData),
                 'created_at' => $order->created_at->toIso8601String(),
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            DB::rollBack();
+            return $this->failed($e->getMessage(), $e->errors(), 422);
         } catch (\Throwable $e) {
             DB::rollBack();
-            return $this->failed('Failed to process partner order: ' . $e->getMessage(), null, 500);
+            report($e);
+            return $this->failed('Failed to process partner order.', null, 500);
         }
     }
 
@@ -517,6 +611,7 @@ class PartnerApiController extends Controller
             'order_number' => $order->order_number,
             'status_id' => $order->status,
             'status_name' => $order->orderStatus?->name ?? 'Pending',
+            'status_type' => $order->orderStatus?->type,
             'payment_status' => $order->payment_status,
             'customer_name' => $order->customer_name,
             'customer_phone' => $order->customer_phone,

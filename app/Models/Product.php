@@ -12,6 +12,16 @@ class Product extends Model
 
     protected $appends = ['star_rating', 'star_rating_source'];
 
+    protected static function booted(): void
+    {
+        // Partner stores (AddaBuy etc.) re-sync a product when its price, stock or visibility changes.
+        static::updated(function (Product $product) {
+            if ($product->wasChanged(\App\Service\PartnerWebhookService::PRODUCT_FIELDS)) {
+                \App\Service\PartnerWebhookService::productChanged($product);
+            }
+        });
+    }
+
     // ✅ Mass assignable fields
     protected $fillable = [
         'name',

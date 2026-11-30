@@ -153,6 +153,7 @@ class MarketerOnboardingTest extends TestCase
         ])->assertCreated();
         $this->assertEquals($link, Order::latest('id')->firstOrFail()->marketer_client_id);
 
+        $product->update(['published' => 1, 'approved' => 1]); // partners can order only live products
         $store = PartnerStore::create([
             'user_id' => $dropshipper->id, 'store_name' => 'Partner Test Store',
             'api_key' => PartnerStore::generateApiKey(), 'api_secret' => PartnerStore::generateApiSecret(),
