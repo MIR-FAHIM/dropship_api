@@ -368,5 +368,56 @@ class OrderHistoryTest extends TestCase
             }
         }
     }
-}
 
+    public function test_vendor_history_shows_the_same_orders_as_the_vendor_order_list(): void
+    {
+        // Real status ids: 1 Pending (not assigned to the vendor yet), 7 Cancelled, 2 Confirmed.
+        foreach ([1 => ['Pending', 'pending'], 2 => ['Confirmed', 'confirmed'], 7 => ['Cancelled', 'cancelled']] as $id => [$name, $type]) {
+            OrderStatus::updateOrCreate(['id' => $id], ['name' => $name, 'type' => $type, 'is_active' => true]);
+        }
+        $make = function (int $statusId): Order {
+            $order = Order::create([
+                'order_number' => 'ORD-V'.uniqid(), 'user_id' => $this->admin->id, 'status' => $statusId,
+                'payment_status' => 'unpaid', 'subtotal' => 100, 'shipping_fee' => 130, 'total' => 230,
+                'vendor_id' => $this->vendor->id,
+            ]);
+            $this->item($order, $this->product, $this->vendor, 1, 100, 100, 80);
+
+            return $order;
+        };
+        $pending = $make(1);
+        $confirmed = $make(2);
+        $cancelledEarly = $make(7);
+        $cancelledAtCourier = $make(7);
+        DB::table('delivery_assigned_infos')->insert([
+            'order_id' => $cancelledAtCourier->id, 'consignment_id' => 'CB-123',
+            'recipient_name' => 'A', 'recipient_phone' => '017', 'recipient_address' => 'X',
+        ]);
+
+        $headers = $this->headers($this->vendorUser);
+        $listIds = collect($this->getJson('/api/orders/vendor/'.$this->vendor->id.'?per_page=100', $headers)
+            ->assertOk()->json('data.data'))->pluck('id');
+        $historyIds = collect($this->getJson('/api/vendor/orders/history/orders?product_id='.$this->product->id.'&per_page=100', $headers)
+            ->assertOk()->json('data.orders.data'))->pluck('order_id');
+
+        foreach ([$listIds, $historyIds] as $ids) {
+            $this->assertNotContains($pending->id, $ids, 'Pending order is not assigned to the vendor yet');
+            $this->assertNotContains($cancelledEarly->id, $ids);
+            $this->assertContains($confirmed->id, $ids);
+            $this->assertContains($cancelledAtCourier->id, $ids);
+        }
+        // The new orders appear in both lists, identically.
+        $new = [$confirmed->id, $cancelledAtCourier->id];
+        $this->assertEqualsCanonicalizing($new, $listIds->intersect([$pending->id, $confirmed->id, $cancelledEarly->id, $cancelledAtCourier->id])->values()->all());
+        $this->assertEqualsCanonicalizing($new, $historyIds->intersect([$pending->id, $confirmed->id, $cancelledEarly->id, $cancelledAtCourier->id])->values()->all());
+
+        // Totals on the product card count only the orders the vendor can see.
+        $group = collect($this->getJson('/api/vendor/orders/history?product_id='.$this->product->id, $headers)->json('data.groups.data'))->first();
+        $this->assertSame($historyIds->count(), $group['totals']['order_count']);
+
+        // Admin history still shows everything.
+        $adminIds = collect($this->getJson('/api/admin/orders/history/orders?product_id='.$this->product->id.'&per_page=100', $this->headers($this->admin))
+            ->assertOk()->json('data.orders.data'))->pluck('order_id');
+        $this->assertContains($pending->id, $adminIds);
+    }
+}

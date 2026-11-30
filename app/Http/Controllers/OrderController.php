@@ -1487,17 +1487,9 @@ class OrderController extends Controller
                 // Saved CarryBee draft: the list shows "Ready Product For CarryBee" when present.
                 'carryBeeDraft',
             ])
-                ->whereIn('id', $orderIds)
-                ->where('status', '!=', 1)
-                ->where(function ($query) {
-                    $query->where('orders.status', '!=', 7) // Cancelled
-                        ->orWhereHas('deliveryInformation', fn ($delivery) => $delivery
-                            ->whereRaw("TRIM(consignment_id) <> ''"))
-                        ->orWhereExists(fn ($webhook) => $webhook->selectRaw('1')
-                            ->from('carrybee_webhook_events')
-                            ->whereColumn('carrybee_webhook_events.order_id', 'orders.id')
-                            ->whereRaw("TRIM(carrybee_webhook_events.consignment_id) <> ''"));
-                });
+                ->whereIn('id', $orderIds);
+            // Same rule as the vendor product history (OrderHistoryService).
+            Order::applyVendorVisibility($ordersQuery);
 
             $dateTimezone = 'Asia/Dhaka';
             $period = $dateFilters['period'] ?? 'all';

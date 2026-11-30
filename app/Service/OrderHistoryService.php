@@ -17,6 +17,9 @@ class OrderHistoryService
         $query = DB::table('order_items as oi')->join('orders as o', 'o.id', '=', 'oi.order_id');
         if ($vendorId !== null) {
             $query->where('oi.shop_id', $vendorId);
+            // Only orders the vendor's main order list shows: no Pending (not assigned yet),
+            // no Cancelled that never reached the courier.
+            \App\Models\Order::applyVendorVisibility($query, 'o');
         }
         foreach (['product_id', 'shop_id'] as $field) {
             if (isset($filters[$field])) {

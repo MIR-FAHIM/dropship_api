@@ -13,6 +13,31 @@ class Order extends Model
     public const CARRYBEE_NON_PAYABLE_STATUSES = [7, 8, 11];
     public const DROPSHIPPER_COMPLETED_STATUSES = [9, 10];
     public const STATUS_CANCELLED = 7;
+    public const STATUS_PENDING = 1;
+
+    /**
+     * Which orders a vendor may see (vendor order list and vendor product history use the same rule):
+     * - never Pending: the admin has not confirmed and assigned it to the vendor yet;
+     * - Cancelled only if it had already reached the courier (has a consignment).
+     * Works on Eloquent and plain query builders; $table is the orders table name or alias.
+     */
+    public static function applyVendorVisibility(
+        \Illuminate\Database\Eloquent\Builder|\Illuminate\Database\Query\Builder $query,
+        string $table = 'orders'
+    ): void {
+        $query->where("{$table}.status", '!=', self::STATUS_PENDING)
+            ->where(function ($q) use ($table) {
+                $q->where("{$table}.status", '!=', self::STATUS_CANCELLED)
+                    ->orWhereExists(fn ($d) => $d->selectRaw('1')
+                        ->from('delivery_assigned_infos')
+                        ->whereColumn('delivery_assigned_infos.order_id', "{$table}.id")
+                        ->whereRaw("TRIM(delivery_assigned_infos.consignment_id) <> ''"))
+                    ->orWhereExists(fn ($w) => $w->selectRaw('1')
+                        ->from('carrybee_webhook_events')
+                        ->whereColumn('carrybee_webhook_events.order_id', "{$table}.id")
+                        ->whereRaw("TRIM(carrybee_webhook_events.consignment_id) <> ''"));
+            });
+    }
 
     // Internal admin note fields: hidden by default, made visible only for admins.
     public const ADMIN_NOTE_FIELDS = ['admin_note', 'admin_note_updated_by', 'admin_note_updated_at'];
