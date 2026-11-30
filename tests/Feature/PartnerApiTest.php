@@ -99,6 +99,20 @@ class PartnerApiTest extends TestCase
         $this->assertArrayNotHasKey('unit_price', $products[0]);
     }
 
+    public function test_categories_carry_parent_so_partners_can_rebuild_the_tree(): void
+    {
+        $kitchen = Category::where('slug', 'kitchen')->firstOrFail();
+        $cookers = Category::create(['name' => 'Cookers', 'slug' => 'cookers', 'parent_id' => $kitchen->id, 'level' => 1]);
+        $lost = Category::create(['name' => 'Lost', 'slug' => 'lost', 'parent_id' => 99999, 'level' => 1]);
+
+        $rows = collect($this->getJson('/api/partner/v1/categories', $this->headers())->assertOk()->json('data'))->keyBy('id');
+
+        $this->assertSame(0, $rows[$kitchen->id]['parent_id']);
+        $this->assertSame($kitchen->id, $rows[$cookers->id]['parent_id']);
+        $this->assertSame(1, $rows[$cookers->id]['level']);
+        $this->assertSame(0, $rows[$lost->id]['parent_id']); // parent deleted: shown at the top
+    }
+
     public function test_variants_carry_names_values_and_stock(): void
     {
         $size = Attribute::create(['name' => 'Size', 'status' => 1]);

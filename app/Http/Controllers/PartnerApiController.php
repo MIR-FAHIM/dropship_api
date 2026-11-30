@@ -216,23 +216,33 @@ class PartnerApiController extends Controller
 
     /**
      * GET /api/partner/v1/categories
-     * List active product categories
+     * All categories, flat. parent_id (0 = top level), level and order_level let a
+     * partner (AddaBuy) rebuild the same tree. A category whose parent was deleted
+     * is reported at the top level.
      */
     public function categories(Request $request): JsonResponse
     {
-        $categories = Category::query()
-            ->select('id', 'name', 'slug', 'banner', 'icon')
+        $rows = Category::query()
+            ->select('id', 'parent_id', 'level', 'order_level', 'name', 'slug', 'banner', 'icon')
+            ->orderByRaw('COALESCE(order_level, 999999) asc')
             ->orderBy('name')
-            ->get()
-            ->map(function ($cat) {
-                return [
-                    'id' => $cat->id,
-                    'name' => $cat->name,
-                    'slug' => $cat->slug ?? Str::slug($cat->name),
-                    'icon' => $this->resolveImageUrl($cat->icon),
-                    'banner' => $this->resolveImageUrl($cat->banner),
-                ];
-            });
+            ->get();
+        $ids = $rows->pluck('id')->flip();
+
+        $categories = $rows->map(function ($cat) use ($ids) {
+            $parentId = (int) ($cat->parent_id ?? 0);
+
+            return [
+                'id' => $cat->id,
+                'parent_id' => ($parentId && isset($ids[$parentId]) && $parentId !== (int) $cat->id) ? $parentId : 0,
+                'level' => (int) ($cat->level ?? 0),
+                'order_level' => $cat->order_level === null ? null : (int) $cat->order_level,
+                'name' => $cat->name,
+                'slug' => $cat->slug ?: Str::slug($cat->name),
+                'icon' => $this->resolveImageUrl($cat->icon),
+                'banner' => $this->resolveImageUrl($cat->banner),
+            ];
+        })->values();
 
         return $this->success('Categories fetched successfully', $categories);
     }
