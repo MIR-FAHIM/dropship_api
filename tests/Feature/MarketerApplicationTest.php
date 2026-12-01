@@ -201,4 +201,24 @@ class MarketerApplicationTest extends TestCase
         $this->assertNotEmpty($rows);
         $this->assertStringContainsString('Partner registration', $rows[0]['message']);
     }
+
+    public function test_links_without_https_are_accepted_and_portfolio_is_optional(): void
+    {
+        $this->apply(['facebook_page' => 'facebook.com/nexomediabd', 'portfolio_url' => 'nexomedia.agency'])->assertCreated();
+        $profile = User::where('email', 'tanvir@example.com')->firstOrFail()->marketerProfile;
+        $this->assertSame('https://facebook.com/nexomediabd', $profile->facebook_page);
+        $this->assertSame('https://nexomedia.agency', $profile->portfolio_url);
+
+        // Empty portfolio is fine.
+        $this->apply(['email' => 'second@example.com', 'portfolio_url' => ''])->assertCreated();
+        $this->assertNull(User::where('email', 'second@example.com')->firstOrFail()->marketerProfile->portfolio_url);
+    }
+
+    public function test_an_image_over_the_server_limit_gets_a_clear_message(): void
+    {
+        $tooBig = new UploadedFile(tempnam(sys_get_temp_dir(), 'img'), 'FullSizeRender.jpeg', 'image/jpeg', UPLOAD_ERR_INI_SIZE, true);
+
+        $res = $this->apply(['avatar' => $tooBig])->assertStatus(422);
+        $this->assertStringContainsString('Marketer photo is too large', $res->json('errors.avatar.0'));
+    }
 }

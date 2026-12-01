@@ -37,8 +37,9 @@ class MarketerApplicationController extends Controller
     public function apply(Request $request): JsonResponse
     {
         $request->merge(['email' => is_string($request->input('email')) ? strtolower(trim($request->input('email'))) : $request->input('email')]);
+        $this->normalizeLinks($request);
         try {
-            $data = $request->validate($this->detailRules(creating: true));
+            $data = $request->validate($this->detailRules(creating: true), $this->detailMessages());
         } catch (ValidationException $e) {
             RegistrationErrorLogger::log($request, 'Partner registration: form not accepted', null, 'warning', $e);
 
@@ -230,11 +231,12 @@ class MarketerApplicationController extends Controller
     public function update(Request $request): JsonResponse
     {
         $user = $request->user();
+        $this->normalizeLinks($request);
         try {
             $data = $request->validate($this->detailRules(creating: false) + [
                 'remove_avatar' => ['nullable', 'boolean'],
                 'remove_agency_logo' => ['nullable', 'boolean'],
-            ]);
+            ], $this->detailMessages());
         } catch (ValidationException $e) {
             return $this->fail(collect($e->errors())->flatten()->first() ?: 'Validation failed', $e->errors(), 422);
         }
@@ -260,6 +262,44 @@ class MarketerApplicationController extends Controller
     }
 
     /* ======================= helpers ======================= */
+
+    /**
+     * People type links without "https://" ("nexomedia.agency", "facebook.com/page").
+     * Add it so a correct link isn't rejected. An empty portfolio link is simply left out.
+     */
+    private function normalizeLinks(Request $request): void
+    {
+        foreach (['facebook_page', 'portfolio_url'] as $field) {
+            if (!$request->has($field)) {
+                continue;
+            }
+            $value = trim((string) $request->input($field));
+            if ($value !== '' && !preg_match('#^[a-z][a-z0-9+.-]*://#i', $value)) {
+                $value = 'https://' . ltrim($value, '/');
+            }
+            $request->merge([$field => $value === '' ? null : $value]);
+        }
+    }
+
+    /** Plain-language errors, e.g. a photo above the server's upload limit (upload_max_filesize). */
+    private function detailMessages(): array
+    {
+        $limit = ini_get('upload_max_filesize') ?: '2M';
+        $tooBig = "is too large for our server (max {$limit}B). Please choose a smaller image.";
+        $names = ['avatar' => 'Marketer photo', 'agency_logo' => 'Agency logo', 'campaign_screenshot' => 'Campaign screenshot'];
+        $messages = [
+            'facebook_page.url' => 'Enter your Facebook page link, for example facebook.com/yourpage.',
+            'portfolio_url.url' => 'Enter a valid website link, for example yourwebsite.com, or leave it empty.',
+        ];
+        foreach ($names as $field => $name) {
+            $messages["{$field}.uploaded"] = "{$name} {$tooBig}";
+            $messages["{$field}.max"] = "{$name} must be 5 MB or smaller.";
+            $messages["{$field}.image"] = "{$name} must be a JPG, PNG or WEBP image.";
+            $messages["{$field}.mimes"] = "{$name} must be a JPG, PNG or WEBP image.";
+        }
+
+        return $messages;
+    }
 
     private function detailRules(bool $creating): array
     {
