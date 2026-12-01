@@ -144,4 +144,61 @@ class MarketerApplicationTest extends TestCase
         $this->postJson("/api/admin/marketers/{$user->id}/approve", [], $this->h($old))->assertForbidden();
         $this->assertSame(MarketerProfile::STATUS_PENDING, $user->marketerProfile()->value('application_status'));
     }
+
+    public function test_rejected_form_is_saved_in_the_registration_error_log_without_the_password(): void
+    {
+        $this->apply(['email' => 'not-an-email', 'niche' => 'nope'])->assertStatus(422)
+            ->assertJsonValidationErrors(['email', 'niche']);
+
+        $log = \App\Models\RegistrationErrorLog::latest('id')->firstOrFail();
+        $this->assertSame('warning', $log->level);
+        $this->assertStringContainsString('Partner registration', $log->message);
+        $this->assertStringContainsString('niche', $log->message);
+        $this->assertStringNotContainsString('secret123', (string) $log->request_data);
+        // Images are recorded by name, not dumped.
+        $this->assertStringContainsString('me.png', (string) $log->request_data);
+    }
+
+    public function test_server_failure_is_logged_and_the_applicant_gets_a_clear_message_with_a_reference(): void
+    {
+        MarketerProfile::creating(fn () => throw new \RuntimeException('Simulated database outage'));
+
+        $res = $this->apply()->assertStatus(500)->assertJsonPath('status', 'failed');
+
+        $log = \App\Models\RegistrationErrorLog::latest('id')->firstOrFail();
+        $this->assertSame('error', $log->level);
+        $this->assertStringContainsString('Simulated database outage', $log->message);
+        $this->assertNotEmpty($log->stack_trace);
+
+        // The applicant sees what happened and a code to quote, never the raw server error.
+        $this->assertSame("ERR-{$log->id}", $res->json('reference'));
+        $this->assertStringContainsString("ERR-{$log->id}", $res->json('message'));
+        $this->assertStringNotContainsString('Simulated database outage', $res->json('message'));
+
+        // Nothing half-saved: no account, no orphaned images.
+        $this->assertFalse(User::where('email', 'tanvir@example.com')->exists());
+        $this->assertSame([], Storage::disk('public')->allFiles());
+    }
+
+    public function test_admin_alert_failure_does_not_fail_the_sign_up_but_is_logged(): void
+    {
+        $this->mock(\App\Service\NotificationService::class, fn ($m) => $m->shouldReceive('createAdminNotifications')
+            ->andThrow(new \RuntimeException('Notification table locked')));
+
+        $this->apply()->assertCreated();
+
+        $this->assertTrue(User::where('email', 'tanvir@example.com')->exists());
+        $log = \App\Models\RegistrationErrorLog::latest('id')->firstOrFail();
+        $this->assertSame('warning', $log->level);
+        $this->assertStringContainsString('notification failed', $log->message);
+    }
+
+    public function test_partner_sign_up_errors_show_in_the_admin_error_log_panel(): void
+    {
+        $this->apply(['email' => 'broken'])->assertStatus(422);
+
+        $rows = $this->getJson('/api/error-logs/registration?search=Partner', $this->h($this->admin))->assertOk()->json('data.data');
+        $this->assertNotEmpty($rows);
+        $this->assertStringContainsString('Partner registration', $rows[0]['message']);
+    }
 }

@@ -103,6 +103,12 @@ Route::middleware('admin')->group(function () {
 });
 
 // Partner Portal F4: sourcing team answers marketers' product requests (admins + product managers).
+// Admin → Settings → Auto approval: separate switches for marketers, dropshippers and suppliers.
+Route::prefix('admin/settings')->middleware('admin')->group(function () {
+    Route::get('/auto-approval', [\App\Http\Controllers\AdminSettingsController::class, 'autoApproval']);
+    Route::put('/auto-approval', [\App\Http\Controllers\AdminSettingsController::class, 'updateAutoApproval']);
+});
+
 Route::prefix('admin/sourcing-requests')->middleware('admin')->group(function () {
     Route::get('/', [\App\Http\Controllers\PartnerSourcingController::class, 'adminIndex']);
     Route::patch('/{id}', [\App\Http\Controllers\PartnerSourcingController::class, 'adminUpdate'])->whereNumber('id');

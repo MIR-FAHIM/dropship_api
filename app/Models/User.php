@@ -75,7 +75,21 @@ class User extends Model
     /**
      * Attribute casting.
      */
+    /**
+     * Once an account is activated (by an admin or by auto approval) it is no longer
+     * "waiting for approval", so a later deactivation is never undone automatically.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (User $user) {
+            if ($user->isDirty('banned') && (int) $user->banned === 0 && $user->awaiting_approval) {
+                $user->awaiting_approval = false;
+            }
+        });
+    }
+
     protected $casts = [
+        'awaiting_approval' => 'boolean',
         'email_verified_at' => 'datetime',
         'banned' => 'integer',
         'remaining_uploads' => 'integer',

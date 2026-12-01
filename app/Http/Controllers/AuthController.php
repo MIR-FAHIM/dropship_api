@@ -183,6 +183,12 @@ class AuthController extends Controller
                 return $this->failed('Invalid credentials', null, 401);
             }
 
+            // Admin → Settings → Auto approval turned on after this account registered:
+            // a never-reviewed account is approved now and signs in.
+            if ($user->banned == 1 && app(\App\Service\AutoApprovalService::class)->approveAtLogin($user)) {
+                $user->refresh();
+            }
+
             // Partner Portal F8: a partner application that isn't approved yet gets a clear answer.
             if ($user->user_type === 'marketer' && $user->banned == 1) {
                 $application = \App\Models\MarketerProfile::where('user_id', $user->id)->first(['application_status', 'rejection_reason']);

@@ -181,21 +181,26 @@ class UserController extends Controller
 
             $created = ApiTokenService::create($user, ['basic'], 30, 'dropshipper-register-token');
 
-            // New accounts start inactive (banned = 1), so admins need to know to review them.
+            // Admin → Settings → Auto approval: active now, or waiting for an admin.
+            $approved = app(\App\Service\AutoApprovalService::class)->handleNewAccount($user);
+
             app(\App\Service\AdminAlertService::class)->send(
                 'New dropshipper',
-                trim("{$user->name}" . ($user->phone ? " ({$user->phone})" : '')) . ' registered. Waiting for activation.',
+                trim("{$user->name}" . ($user->phone ? " ({$user->phone})" : '')) . ($approved ? ' registered and was approved automatically.' : ' registered. Waiting for activation.'),
                 ['type' => 'dropshipper_registered', 'user_id' => (string) $user->id],
                 $user->id,
                 'user',
                 'dropshipper'
             );
 
-            return $this->success('Dropshipper registered successfully', [
+            return $this->success($approved
+                ? 'Dropshipper registered successfully. Your account is active, you can log in now.'
+                : 'Dropshipper registered successfully', [
                 'token' => $created['plain'],
                 'token_type' => 'Bearer',
                 'expires_at' => $created['token']->expires_at,
-                'user' => $user,
+                'user' => $user->fresh(),
+                'approved' => $approved,
             ], 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
             $this->storeRegistrationError($request, 'Dropshipper registration validation failed', $this->resolveUserForRegistrationLog($request), 'warning', $e);

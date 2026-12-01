@@ -6,6 +6,7 @@ use App\Models\MarketerProfile as Profile;
 use App\Models\User;
 use App\Service\MarketerCommissionService;
 use App\Service\NotificationService;
+use App\Service\RegistrationErrorLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -39,13 +40,59 @@ class MarketerApplicationController extends Controller
         try {
             $data = $request->validate($this->detailRules(creating: true));
         } catch (ValidationException $e) {
+            RegistrationErrorLogger::log($request, 'Partner registration: form not accepted', null, 'warning', $e);
+
             return $this->fail(collect($e->errors())->flatten()->first() ?: 'Validation failed', $e->errors(), 422);
         }
         if ($error = $this->whatsappError($data['whatsapp'])) {
+            RegistrationErrorLogger::log($request, "Partner registration: WhatsApp number not accepted | {$error}", null, 'warning');
+
             return $this->fail($error, ['whatsapp' => [$error]], 422);
         }
 
-        $user = DB::transaction(function () use ($request, $data) {
+        $stored = [];
+        try {
+            $user = $this->createApplicant($request, $data, $stored);
+        } catch (\Throwable $e) {
+            // Nothing was saved (the transaction rolled back); remove images it had already stored.
+            foreach ($stored as $path) {
+                Storage::disk('public')->delete($path);
+            }
+
+            return $this->applyFailed($request, $e);
+        }
+
+        // Admin → Settings → Auto approval: the partner can sign in right away, or waits for review.
+        $approved = app(\App\Service\AutoApprovalService::class)->handleNewAccount($user);
+        $user->refresh()->load('marketerProfile');
+
+        try {
+            $level = $user->marketerProfile->level === Profile::LEVEL_PRO ? 'Upper Level (Pro)' : 'Mid Level';
+            $this->notifications->createAdminNotifications([
+                'title' => $approved ? 'New partner (approved automatically)' : 'New partner application',
+                'subtitle' => ($user->business_name ?: $user->name) . " applied as a marketing partner ({$level})."
+                    . ($approved ? ' Approved automatically by your Auto approval setting.' : ' Review it in Marketers.'),
+                'created_by' => $user->id, 'is_seen' => false, 'type' => 'partner_application', 'is_active' => true, 'image' => null, 'module' => 'marketer',
+            ]);
+        } catch (\Throwable $e) {
+            // The account is created; only the admin alert failed. Log it, don't fail the applicant.
+            RegistrationErrorLogger::log($request, 'Partner registration: account created but the admin notification failed', $user, 'warning', $e);
+        }
+
+        return $this->ok($approved
+            ? 'Your partner account is ready. You can sign in now.'
+            : 'Application received. We will email you when it is approved.', [
+            'name' => $user->name, 'email' => $user->email,
+            'level' => $user->marketerProfile->level,
+            'application_status' => $user->marketerProfile->application_status,
+            'approved' => $approved,
+        ], 201);
+    }
+
+    /** Creates the blocked marketer account + pending profile in one transaction. */
+    private function createApplicant(Request $request, array $data, array &$stored): User
+    {
+        return DB::transaction(function () use ($request, $data, &$stored) {
             $user = User::create([
                 'name' => trim($data['name']),
                 'business_name' => $data['business_name'] ?? null,
@@ -58,22 +105,49 @@ class MarketerApplicationController extends Controller
             ]);
             $profile = new Profile(['user_id' => $user->id, 'application_status' => Profile::STATUS_PENDING, 'level_source' => 'auto']);
             $this->fillDetails($profile, $request, $data, $user->id);
+            foreach (['avatar', 'agency_logo', 'campaign_screenshot'] as $col) {
+                if ($request->hasFile($col) && $profile->{$col}) {
+                    $stored[] = $profile->{$col};
+                }
+            }
             $profile->save();
 
             return $user;
         });
+    }
 
-        $level = $user->marketerProfile->level === Profile::LEVEL_PRO ? 'Upper Level (Pro)' : 'Mid Level';
-        $this->notifications->createAdminNotifications([
-            'title' => 'New partner application',
-            'subtitle' => ($user->business_name ?: $user->name) . " applied as a marketing partner ({$level}). Review it in Marketers.",
-            'created_by' => $user->id, 'is_seen' => false, 'type' => 'partner_application', 'is_active' => true, 'image' => null, 'module' => 'marketer',
-        ]);
+    /**
+     * Logs the failure to the admin Registration error log and tells the applicant what went
+     * wrong in plain words, with a reference code (the log id) they can quote to support.
+     * Raw database or server messages are never shown to the public.
+     */
+    private function applyFailed(Request $request, \Throwable $e): JsonResponse
+    {
+        $logId = RegistrationErrorLogger::log($request, 'Partner registration: could not create the account', null, 'error', $e);
+        $reference = $logId ? "ERR-{$logId}" : null;
+        $text = strtolower($e->getMessage());
+        $reply = fn (string $message, ?array $errors, int $status) => response()->json([
+            'status' => 'failed', 'message' => $message, 'errors' => $errors, 'reference' => $reference,
+        ], $status);
 
-        return $this->ok('Application received. We will email you when it is approved.', [
-            'name' => $user->name, 'email' => $user->email,
-            'level' => $user->marketerProfile->level, 'application_status' => Profile::STATUS_PENDING,
-        ], 201);
+        // Same email or WhatsApp registered at the same moment (unique key).
+        if ($e instanceof \Illuminate\Database\QueryException && (str_contains($text, 'duplicate') || str_contains($text, 'unique'))) {
+            $field = str_contains($text, 'phone') ? 'whatsapp' : 'email';
+            $msg = $field === 'whatsapp'
+                ? 'This WhatsApp number is already registered. Sign in, or use another number.'
+                : 'This email is already registered. Sign in, or use another email.';
+
+            return $reply($msg, [$field => [$msg]], 422);
+        }
+
+        // The images could not be saved on the server.
+        if ($e instanceof \League\Flysystem\FilesystemException || str_contains($text, 'unable to write') || str_contains($text, 'failed to open stream')) {
+            return $reply('We could not save your images. Try smaller JPG or PNG files (up to 5 MB each), or send the form without images.'
+                . ($reference ? " Reference: {$reference}" : ''), null, 500);
+        }
+
+        return $reply('Your application could not be saved because of a problem on our side. Please try again in a few minutes.'
+            . ($reference ? " If it keeps happening, contact support with this code: {$reference}" : ''), null, 500);
     }
 
     /* ======================= Admin ======================= */

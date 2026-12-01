@@ -136,16 +136,22 @@ class VendorController extends Controller
 
                 $created = ApiTokenService::create($user, ['basic'], 30, 'vendor-register-token');
 
+                // Admin → Settings → Auto approval: active now, or waiting for an admin.
+                $approved = app(\App\Service\AutoApprovalService::class)->handleNewAccount($user);
+
                 return [
                     'token' => $created['plain'],
                     'token_type' => 'Bearer',
                     'expires_at' => $created['token']->expires_at,
-                    'user' => $user,
-                    'vendor' => $vendor,
+                    'user' => $user->fresh(),
+                    'vendor' => $vendor->fresh(),
+                    'approved' => $approved,
                 ];
             });
 
-            return $this->success('Vendor registered successfully', $result, 201);
+            return $this->success($result['approved']
+                ? 'Supplier registered successfully. Your account is active, you can log in now.'
+                : 'Vendor registered successfully', $result, 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
             $errors = $e->errors();
             $firstError = collect($errors)->flatten()->first();
