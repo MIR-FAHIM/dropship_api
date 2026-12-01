@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\LoginError;
 use App\Models\LoginSuccessLog;
 use App\Models\OrderErrorLog;
+use App\Models\PaymentErrorLog;
 use App\Models\ProductCreateErrorLog;
 use App\Models\RegistrationErrorLog;
 use Illuminate\Http\Request;
@@ -41,6 +42,7 @@ class ErrorLogController extends Controller
                 'login' => LoginError::query(),
                 'registration' => RegistrationErrorLog::query(),
                 'order' => OrderErrorLog::query(),
+                'payment' => PaymentErrorLog::query(),
             ];
 
             $todaySeparated = [];
@@ -417,6 +419,66 @@ class ErrorLogController extends Controller
             $logs = $query->paginate($validated['per_page'] ?? 20);
 
             return $this->success('Order error logs fetched successfully', $logs);
+        } catch (\Throwable $e) {
+            return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * GET /error-logs/payment — failed wallet recharges and order advance payments.
+     * Filters: context, user_id, order_id, level, search (message, trx id, order number,
+     * dropshipper name/phone), from, to, per_page.
+     */
+    public function paymentLogs(Request $request)
+    {
+        try {
+            $validated = $request->validate([
+                'context' => 'nullable|string|max:40',
+                'user_id' => 'nullable|integer',
+                'order_id' => 'nullable|integer',
+                'level' => 'nullable|string|max:50',
+                'search' => 'nullable|string|max:255',
+                'from' => 'nullable|date',
+                'to' => 'nullable|date|after_or_equal:from',
+                'per_page' => 'nullable|integer|min:1|max:200',
+            ]);
+
+            $query = PaymentErrorLog::query()
+                ->with(['user:id,name,email,phone,user_type', 'order:id,order_number'])
+                ->orderByDesc('id');
+
+            foreach (['context', 'user_id', 'order_id', 'level'] as $field) {
+                if (!empty($validated[$field])) {
+                    $query->where($field, $validated[$field]);
+                }
+            }
+            if (!empty($validated['from'])) {
+                $query->whereDate('created_at', '>=', $validated['from']);
+            }
+            if (!empty($validated['to'])) {
+                $query->whereDate('created_at', '<=', $validated['to']);
+            }
+            if (!empty($validated['search'])) {
+                $search = $validated['search'];
+                $query->where(function ($q) use ($search) {
+                    $q->where('message', 'like', "%{$search}%")
+                        ->orWhere('trx_id', 'like', "%{$search}%")
+                        ->orWhere('url', 'like', "%{$search}%")
+                        ->orWhereHas('order', fn ($o) => $o->where('order_number', 'like', "%{$search}%"))
+                        ->orWhereHas('user', fn ($u) => $u->where('name', 'like', "%{$search}%")->orWhere('phone', 'like', "%{$search}%"));
+                });
+            }
+
+            $logs = $query->paginate($validated['per_page'] ?? 20);
+            $logs->getCollection()->transform(function (PaymentErrorLog $log) {
+                $log->setAttribute('context_label', PaymentErrorLog::CONTEXTS[$log->context] ?? $log->context);
+
+                return $log;
+            });
+
+            return $this->success('Payment error logs fetched successfully', $logs);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->failed('Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }

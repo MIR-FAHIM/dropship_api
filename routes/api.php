@@ -369,11 +369,11 @@ Route::prefix('vendor/orders/history')->middleware(OrderHistoryAccess::class.':v
 });
 
 Route::prefix('orders')->group(function () {
-    Route::post('/checkout', [OrderController::class, 'checkout']);
+    Route::post('/checkout', [OrderController::class, 'checkout'])->middleware('log.payment:checkout_advance');
     Route::get('/check-advance-requirement', [OrderController::class, 'checkAdvanceRequirement']);
-    Route::post('/{id}/pay-advance', [OrderController::class, 'payAdvance']);
-    Route::post('/{id}/approve-advance', [OrderController::class, 'approveAdvance'])->middleware('admin:orders');
-    Route::post('/{id}/reject-advance', [OrderController::class, 'rejectAdvance'])->middleware('admin:orders');
+    Route::post('/{id}/pay-advance', [OrderController::class, 'payAdvance'])->middleware('log.payment:advance_pay');
+    Route::post('/{id}/approve-advance', [OrderController::class, 'approveAdvance'])->middleware(['log.payment:advance_approve', 'admin:orders']);
+    Route::post('/{id}/reject-advance', [OrderController::class, 'rejectAdvance'])->middleware(['log.payment:advance_reject', 'admin:orders']);
     Route::patch('/{id}/admin-note', [OrderController::class, 'updateAdminNote'])->middleware('admin:orders');
     Route::get('/list/{userId}', [OrderController::class, 'listOrdersByUser']);
     Route::get('/all/orders', [OrderController::class, 'allOrders']);
@@ -406,11 +406,11 @@ Route::prefix('dropshipper-payouts')->group(function () {
 });
 
 Route::prefix('wallet')->group(function () {
-    Route::post('/topup', [WalletTopupController::class, 'requestTopup']);
+    Route::post('/topup', [WalletTopupController::class, 'requestTopup'])->middleware('log.payment:recharge_request');
     Route::get('/topup/my-history', [WalletTopupController::class, 'myTopups']);
     Route::get('/topup/all', [WalletTopupController::class, 'allTopups'])->middleware('admin:accounts');
-    Route::post('/topup/{id}/approve', [WalletTopupController::class, 'approveTopup'])->middleware('admin:accounts');
-    Route::post('/topup/{id}/reject', [WalletTopupController::class, 'rejectTopup'])->middleware('admin:accounts');
+    Route::post('/topup/{id}/approve', [WalletTopupController::class, 'approveTopup'])->middleware(['log.payment:recharge_approve', 'admin:accounts']);
+    Route::post('/topup/{id}/reject', [WalletTopupController::class, 'rejectTopup'])->middleware(['log.payment:recharge_reject', 'admin:accounts']);
 });
 
 Route::prefix('order-settlements')->group(function () {
@@ -547,6 +547,8 @@ Route::prefix('error-logs')->group(function () {
     Route::get('/login-success/report', [ErrorLogController::class, 'loginSuccessReport']);
     Route::get('/registration', [ErrorLogController::class, 'registrationLogs']);
     Route::get('/order', [ErrorLogController::class, 'orderLogs']);
+    // Failed wallet recharges / order advance payments (trx ids, amounts, who) — admins only
+    Route::get('/payment', [ErrorLogController::class, 'paymentLogs'])->middleware('admin:accounts');
 });
 
 // Uploads

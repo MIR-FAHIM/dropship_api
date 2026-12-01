@@ -18,6 +18,8 @@ $middleware->alias([
     'token' => ApiTokenAuth::class,
     'admin' => \App\Http\Middleware\AdminAccess::class,
     'partner.auth' => \App\Http\Middleware\PartnerApiAuth::class,
+    // Failed wallet recharge / advance payment requests -> payment_error_logs
+    'log.payment' => \App\Http\Middleware\LogPaymentErrors::class,
 ]);
 $middleware->web(append: [
     ApiTokenAuth::class,
