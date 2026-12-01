@@ -65,6 +65,7 @@ class AdminMoneyBoardService
         $notSynced = 0;
         $monthStart = now()->startOfMonth();
         $incomeThisMonth = 0.0;
+        $incomeByDay = [];
 
         foreach ($orders as $order) {
             $b = $this->accounting->calculateOrderStakeBreakdown($order);
@@ -85,6 +86,13 @@ class AdminMoneyBoardService
                 $settledAt = $order->settlements->max('settled_at');
                 if ($settledAt && $settledAt >= $monthStart) {
                     $incomeThisMonth += $row['income_final'];
+                }
+                // Day (Bangladesh time) the order's income became final, for period reports.
+                if ($settledAt) {
+                    $day = \Illuminate\Support\Carbon::parse($settledAt)->timezone('Asia/Dhaka')->toDateString();
+                    $incomeByDay[$day] ??= ['orders' => 0, 'income' => 0.0];
+                    $incomeByDay[$day]['orders']++;
+                    $incomeByDay[$day]['income'] += $row['income_final'];
                 }
                 continue;
             }
@@ -137,7 +145,10 @@ class AdminMoneyBoardService
             'generated_at' => now()->toIso8601String(),
             'waiting_carrybee' => $this->finish($waiting),
             'settling' => $this->finish($settling),
-            'completed' => $this->finish($completed) + ['income_this_month' => round($incomeThisMonth, 2)],
+            'completed' => $this->finish($completed) + [
+                'income_this_month' => round($incomeThisMonth, 2),
+                'income_by_day' => array_map(fn ($d) => ['orders' => $d['orders'], 'income' => round($d['income'], 2)], $incomeByDay),
+            ],
             'owes' => [
                 'vendors_owe_admin' => $this->list($vendorsOwe),
                 'admin_owes_vendors' => $this->list($adminOwesVendors),

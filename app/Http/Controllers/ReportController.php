@@ -266,20 +266,22 @@ class ReportController extends Controller
     /**
      * GET /reports/cashflow-dashboard
      *
-     * Plan A - Admin Panel Cashflow Report. See
-     * OrderAccountingService::getCashflowOverview() and
-     * docs/cashflow-report-plan.md for what this covers and what it
-     * deliberately leaves out (the ledger reconciliation, issue #3).
+     * Cash book of the platform's own accounts plus who the money belongs to.
+     * See App\Service\CashflowReportService.
      *
-     * Query params: days (int, default 30, max 90).
+     * Query params: date_from, date_to (Y-m-d, Bangladesh time; default this month).
      */
-    public function cashflowDashboard(Request $request)
+    public function cashflowDashboard(Request $request, \App\Service\CashflowReportService $cashflow)
     {
-        try {
-            $days = (int) $request->query('days', 30);
-            $data = $this->orderAccountingService->getCashflowOverview($days);
+        $request->validate([
+            'date_from' => 'nullable|date_format:Y-m-d',
+            'date_to' => 'nullable|date_format:Y-m-d',
+        ]);
 
-            return $this->success('Cashflow overview fetched', $data);
+        try {
+            $data = $cashflow->build($request->query('date_from'), $request->query('date_to'));
+
+            return $this->success('Cashflow report fetched', $data);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
