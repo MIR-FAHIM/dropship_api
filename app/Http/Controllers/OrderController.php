@@ -713,18 +713,28 @@ class OrderController extends Controller
                     $this->orderAccountingService->payAdvanceFromWallet($order, $advanceAmount);
                     $paidAdvance = ['amount' => $advanceAmount, 'method' => 'wallet', 'trx_id' => null];
                 } elseif ($request->filled('advance_trx_id')) {
-                    $paidAdvance = [
+                    // bKash/Nagad recharges only the part the wallet doesn't cover; the deposit
+                    // is taken from the wallet once the recharge is verified.
+                    $this->orderAccountingService->processOrderBooking($order, [
                         'amount' => $advanceAmount,
-                        'method' => $request->input('advance_payment_method', 'bkash'),
-                        'trx_id' => $request->input('advance_trx_id'),
-                    ];
-                    $this->orderAccountingService->submitMfsAdvance(
+                        'status' => 'pending',
+                        'recipient' => 'platform',
+                    ]);
+                    $result = $this->orderAccountingService->submitAdvanceRecharge(
                         $order,
-                        $advanceAmount,
                         $request->input('advance_payment_method', 'bkash'),
                         $request->input('advance_trx_id'),
-                        $request->input('advance_sender_phone')
+                        $request->input('advance_sender_phone'),
+                        $advanceAmount
                     );
+                    $paidAdvance = $result['mode'] === 'wallet'
+                        ? ['amount' => $advanceAmount, 'method' => 'wallet', 'trx_id' => null]
+                        : [
+                            'amount' => (float) $result['topup']->amount,
+                            'method' => $request->input('advance_payment_method', 'bkash'),
+                            'trx_id' => $request->input('advance_trx_id'),
+                            'deposit' => $advanceAmount,
+                        ];
                 } else {
                     // Pay later option: Order created with advance_status = 'pending'
                     $this->orderAccountingService->processOrderBooking($order, [
@@ -850,7 +860,7 @@ class OrderController extends Controller
             }
 
             if ($paidAdvance && $paidAdvance['amount'] > 0) {
-                $this->alertAdminsAdvancePaid($order, (float) $paidAdvance['amount'], $paidAdvance['method'], $paidAdvance['trx_id']);
+                $this->alertAdminsAdvancePaid($order, (float) $paidAdvance['amount'], $paidAdvance['method'], $paidAdvance['trx_id'], $paidAdvance['deposit'] ?? null);
             }
 
             $adminNumber = config('services.muthobarta.admin_number', '01941606310');
@@ -1801,6 +1811,10 @@ class OrderController extends Controller
             if (in_array($order->advance_status, ['pending', 'submitted', 'approved', 'rejected'], true)) {
                 $order->advance_decision_block_reason = $this->orderAccountingService->advanceDecisionBlockReason($order);
             }
+            // Deposit not confirmed yet: how much the wallet covers and how much is left to recharge.
+            if (in_array($order->advance_status, ['pending', 'rejected'], true) && (float) $order->advance_amount > 0) {
+                $order->advance_shortfall = $this->orderAccountingService->advanceShortfall($order);
+            }
 
             // Admin note: admins and the order's own vendor see it; resellers never do.
             if ($this->isOrdersAdmin($request) || $this->isOrderVendor($request, $order)) {
@@ -2080,7 +2094,7 @@ class OrderController extends Controller
      * In-app + push alert to admins when a dropshipper pays an order advance.
      * Wallet payments are approved at once; bKash/Nagad ones wait for admin verification.
      */
-    private function alertAdminsAdvancePaid(Order $order, float $amount, ?string $method, ?string $trxId = null): void
+    private function alertAdminsAdvancePaid(Order $order, float $amount, ?string $method, ?string $trxId = null, ?float $depositAmount = null): void
     {
         $order->loadMissing('user:id,name');
         $isWallet = strtolower((string) $method) === 'wallet';
@@ -2088,11 +2102,14 @@ class OrderController extends Controller
         $via = $isWallet ? 'wallet' : strtoupper((string) ($method ?: 'MFS'));
         $who = $order->user?->name ?: 'Dropshipper';
 
-        $subtitle = "{$who} paid ৳{$amountText} via {$via} for {$order->order_number}."
-            . ($isWallet ? '' : ($trxId ? " Trx {$trxId}. Verify it." : ' Verify it.'));
+        $subtitle = $isWallet
+            ? "{$who} paid ৳{$amountText} via {$via} for {$order->order_number}."
+            : "{$who} recharged ৳{$amountText} via {$via} for the reliability balance of {$order->order_number}"
+                . ($depositAmount && $depositAmount > $amount ? ' (deposit ৳' . number_format($depositAmount, 0, '.', ',') . ', rest from wallet)' : '')
+                . '.' . ($trxId ? " Trx {$trxId}." : '') . ' Verify it in wallet recharges.';
 
         app(\App\Service\AdminAlertService::class)->send(
-            $isWallet ? 'Advance paid' : 'Advance to verify',
+            $isWallet ? 'Advance paid' : 'Recharge to verify',
             $subtitle,
             [
                 'type' => 'advance_paid',
@@ -2142,25 +2159,36 @@ class OrderController extends Controller
                 'sender_phone' => ['nullable', 'string', 'max:30'],
             ]);
 
-            // One real payment can't back several deposits.
-            if ($usedBy = $this->orderAccountingService->paymentTrxAlreadyUsed($validated['trx_id'], (int) $order->id)) {
-                return $this->failed("This transaction ID was already used for {$usedBy}.", ['trx_id' => ['Transaction ID already used.']], 422);
-            }
-
-            $order = $this->orderAccountingService->submitMfsAdvance(
+            // The deposit is held from the wallet: bKash/Nagad only recharges the missing part
+            // (deposit − wallet balance). If the wallet already covers it, it is taken now.
+            $required = (float) $order->advance_amount > 0 ? (float) $order->advance_amount : $amount;
+            $result = $this->orderAccountingService->submitAdvanceRecharge(
                 $order,
-                $amount,
                 $validated['payment_method'],
                 $validated['trx_id'],
-                $validated['sender_phone'] ?? null
+                $validated['sender_phone'] ?? null,
+                $required
             );
+            $order->refresh();
 
-            // Notify admins (in-app + push): bKash/Nagad advance needs verification.
-            $this->alertAdminsAdvancePaid($order, $amount, $validated['payment_method'], $validated['trx_id']);
+            if ($result['mode'] === 'wallet') {
+                $this->alertAdminsAdvancePaid($order, $required, 'wallet');
 
-            return $this->success('Advance payment submitted successfully. Awaiting admin verification.', [
+                return $this->success('Your wallet already had enough. The reliability balance was taken from your wallet.', [
+                    'order' => $order,
+                    'advance_status' => 'approved',
+                    'shortfall' => $result['shortfall'],
+                ]);
+            }
+
+            $recharge = (float) $result['topup']->amount;
+            $this->alertAdminsAdvancePaid($order, $recharge, $validated['payment_method'], $validated['trx_id'], $required);
+
+            return $this->success('Recharge submitted. After admin verification it is added to your wallet and the reliability balance is confirmed.', [
                 'order' => $order,
                 'advance_status' => 'pending',
+                'recharge' => $result['topup'],
+                'shortfall' => $result['shortfall'],
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->failed('Validation failed', $e->errors(), 422);

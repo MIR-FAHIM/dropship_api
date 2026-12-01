@@ -962,6 +962,118 @@ class OrderAccountingService
     }
 
     /**
+     * How much of an order's reliability deposit the wallet covers and how much the
+     * dropshipper still has to recharge. The deposit is always held from the wallet,
+     * so money already in the wallet counts and only the missing part is paid.
+     */
+    public function advanceShortfall(Order $order, ?float $requiredAmount = null): array
+    {
+        $required = round((float) ($requiredAmount ?: $order->advance_amount ?: 0), 2);
+        $available = round($this->calculateUserBalances((int) $order->user_id)['available_balance'], 2);
+        $pendingRecharge = WalletTopup::where('order_id', $order->id)->where('status', 'pending')->latest('id')->first();
+
+        return [
+            'required' => $required,
+            'available_wallet_balance' => $available,
+            'covered_by_wallet' => round(min($available, $required), 2),
+            'recharge_needed' => round(max(0.0, $required - $available), 2),
+            'pending_recharge' => $pendingRecharge ? [
+                'id' => $pendingRecharge->id,
+                'amount' => (float) $pendingRecharge->amount,
+                'payment_method' => $pendingRecharge->payment_method,
+                'trx_id' => $pendingRecharge->trx_id,
+                'created_at' => $pendingRecharge->created_at?->toIso8601String(),
+            ] : null,
+        ];
+    }
+
+    /**
+     * Dropshipper pays an order's reliability deposit by bKash/Nagad. It is a wallet
+     * recharge of only the missing amount (deposit − available wallet balance), linked to
+     * the order. When the admin approves the recharge the full deposit is taken from the
+     * wallet (see approveWalletTopup). If the wallet already covers it, it is taken now.
+     *
+     * @return array{mode: string, topup: ?WalletTopup, shortfall: array}
+     */
+    public function submitAdvanceRecharge(Order $order, string $method, string $trxId, ?string $senderPhone = null, ?float $requiredAmount = null): array
+    {
+        return DB::transaction(function () use ($order, $method, $trxId, $senderPhone, $requiredAmount) {
+            $order = Order::lockForUpdate()->findOrFail($order->id);
+            if ($order->advance_status === 'approved') {
+                throw ValidationException::withMessages(['advance_status' => 'The reliability balance for this order is already confirmed.']);
+            }
+            User::lockForUpdate()->findOrFail($order->user_id);
+
+            $required = round((float) ($requiredAmount ?: $order->advance_amount ?: 0), 2);
+            if ($required <= 0) {
+                throw ValidationException::withMessages(['amount' => 'This order needs no reliability balance.']);
+            }
+            if ((float) $order->advance_amount <= 0) {
+                $order->update(['advance_amount' => $required]);
+            }
+
+            $shortfall = $this->advanceShortfall($order, $required);
+            if ($shortfall['recharge_needed'] <= 0) {
+                $this->payAdvanceFromWallet($order, $required);
+
+                return ['mode' => 'wallet', 'topup' => null, 'shortfall' => $shortfall];
+            }
+
+            if ($shortfall['pending_recharge'] && $shortfall['pending_recharge']['trx_id'] === $trxId) {
+                // The same recharge sent again (e.g. a double click): nothing new to record.
+                return ['mode' => 'recharge', 'topup' => WalletTopup::find($shortfall['pending_recharge']['id']), 'shortfall' => $shortfall];
+            }
+            if ($shortfall['pending_recharge']) {
+                throw ValidationException::withMessages([
+                    'trx_id' => "A recharge of ৳{$shortfall['pending_recharge']['amount']} for this order (Trx {$shortfall['pending_recharge']['trx_id']}) is already waiting for admin verification.",
+                ]);
+            }
+            if (WalletTopup::where('trx_id', $trxId)->exists() || ($usedBy = $this->paymentTrxAlreadyUsed($trxId, (int) $order->id))) {
+                throw ValidationException::withMessages(['trx_id' => 'This transaction ID was already used' . (isset($usedBy) && $usedBy ? " for {$usedBy}." : '.')]);
+            }
+
+            $topup = WalletTopup::create([
+                'user_id' => $order->user_id,
+                'order_id' => $order->id,
+                'amount' => $shortfall['recharge_needed'],
+                'payment_method' => $method,
+                'sender_phone' => $senderPhone,
+                'trx_id' => $trxId,
+                'status' => 'pending',
+            ]);
+
+            return ['mode' => 'recharge', 'topup' => $topup, 'shortfall' => $shortfall];
+        });
+    }
+
+    /**
+     * After an order-linked recharge is approved: take the order's deposit from the wallet.
+     * Skipped (the order keeps waiting) when the deposit was settled another way meanwhile
+     * or the wallet no longer has enough.
+     */
+    private function holdAdvanceAfterRecharge(WalletTopup $topup): void
+    {
+        if (!$topup->order_id) {
+            return;
+        }
+        $order = Order::find($topup->order_id);
+        if (!$order || $order->advance_status !== 'pending' || (float) $order->advance_amount <= 0
+            || (filled($order->advance_trx_id) && $order->advance_payment_method !== 'wallet')) {
+            return;
+        }
+
+        try {
+            $this->payAdvanceFromWallet($order, round((float) $order->advance_amount, 2));
+        } catch (ValidationException $e) {
+            Log::info('Order-linked recharge approved but the deposit could not be taken from the wallet.', [
+                'order_id' => $order->id,
+                'topup_id' => $topup->id,
+                'errors' => $e->errors(),
+            ]);
+        }
+    }
+
+    /**
      * Submit advance via MFS (bKash/Nagad) pending Admin verification.
      */
     public function submitMfsAdvance(Order $order, float $amount, string $method, string $trxId, ?string $senderPhone = null): Order
@@ -1371,6 +1483,9 @@ class OrderAccountingService
                     'note' => "Credit transaction for wallet recharge #{$topup->id} via {$topup->payment_method} (Trx: {$topup->trx_id})",
                 ]
             );
+
+            // A recharge made for an order's reliability deposit: hold the deposit now.
+            $this->holdAdvanceAfterRecharge($topup);
 
             return $topup;
         });

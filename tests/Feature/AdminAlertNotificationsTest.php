@@ -83,10 +83,11 @@ class AdminAlertNotificationsTest extends TestCase
             'amount' => 130, 'payment_method' => 'bkash', 'trx_id' => 'TRX123',
         ], $this->headers($this->dropshipper))->assertOk();
 
-        $this->assertCount(2, $this->adminInApp('Advance to verify'));
+        // bKash/Nagad for a deposit is a wallet recharge of the missing part (here all of it).
+        $this->assertCount(2, $this->adminInApp('Recharge to verify'));
         $this->assertCount(1, $this->pushes);
-        $this->assertSame('Advance to verify', $this->pushes[0]['title']);
-        $this->assertSame('Rahim paid ৳130 via BKASH for ORD-A1. Trx TRX123. Verify it.', $this->pushes[0]['body']);
+        $this->assertSame('Recharge to verify', $this->pushes[0]['title']);
+        $this->assertSame('Rahim recharged ৳130 via BKASH for the reliability balance of ORD-A1. Trx TRX123. Verify it in wallet recharges.', $this->pushes[0]['body']);
         $this->assertSame((string) $order->id, $this->pushes[0]['data']['order_id']);
     }
 

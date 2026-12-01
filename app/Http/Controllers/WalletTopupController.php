@@ -126,7 +126,7 @@ class WalletTopupController extends Controller
             }
 
             $perPage = (int) $request->input('per_page', 20);
-            $query = WalletTopup::where('user_id', $userId)->latest();
+            $query = WalletTopup::with('order:id,order_number')->where('user_id', $userId)->latest();
 
             if ($request->filled('status')) {
                 $query->where('status', $request->status);
@@ -148,7 +148,7 @@ class WalletTopupController extends Controller
     {
         try {
             $perPage = (int) $request->input('per_page', 20);
-            $query = WalletTopup::with(['user:id,name,email,phone'])->latest();
+            $query = WalletTopup::with(['user:id,name,email,phone', 'order:id,order_number,advance_amount,advance_status'])->latest();
 
             if ($request->filled('status')) {
                 $query->where('status', $request->status);
