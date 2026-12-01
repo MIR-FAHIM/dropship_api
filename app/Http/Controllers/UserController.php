@@ -886,6 +886,109 @@ class UserController extends Controller
     }
 
     /**
+     * PATCH /users/{id}/dropshipper-flags  {is_verified?: bool, advance_exempt?: bool}  (admin:accounts)
+     *
+     * - is_verified: the admin's verified badge (trust mark) for this dropshipper.
+     * - advance_exempt: no reliability deposit on this dropshipper's orders, even before 5
+     *   completed orders. Switching it on also clears deposits that are still waiting on
+     *   their open orders (nothing paid and no recharge waiting for verification).
+     * Every change is written to user_edit_logs.
+     */
+    public function setDropshipperFlags(Request $request, $id)
+    {
+        try {
+            $validated = $request->validate([
+                'is_verified' => ['sometimes', 'boolean'],
+                'advance_exempt' => ['sometimes', 'boolean'],
+            ]);
+            if (!$validated) {
+                return $this->failed('Nothing to change: send is_verified and/or advance_exempt.', null, 422);
+            }
+
+            $user = User::find($id);
+            if (!$user || $user->user_type !== 'dropshipper') {
+                return $this->failed('Dropshipper not found', null, 404);
+            }
+
+            $adminId = $request->user()?->id;
+            $previous = ['is_verified' => $user->is_verified, 'advance_exempt' => (bool) $user->advance_exempt];
+            $waived = [];
+
+            DB::transaction(function () use ($user, $validated, $adminId, &$waived) {
+                if (array_key_exists('is_verified', $validated) && (bool) $validated['is_verified'] !== $user->is_verified) {
+                    $user->forceFill($validated['is_verified']
+                        ? ['verified_at' => now(), 'verified_by' => $adminId]
+                        : ['verified_at' => null, 'verified_by' => null]);
+                }
+
+                if (array_key_exists('advance_exempt', $validated) && (bool) $validated['advance_exempt'] !== (bool) $user->advance_exempt) {
+                    $on = (bool) $validated['advance_exempt'];
+                    $user->forceFill([
+                        'advance_exempt' => $on,
+                        'advance_exempt_at' => $on ? now() : null,
+                        'advance_exempt_by' => $on ? $adminId : null,
+                    ]);
+
+                    if ($on) {
+                        $waived = $this->waiveWaitingDeposits($user, $adminId);
+                    }
+                }
+
+                $user->save();
+            });
+
+            $user->refresh();
+            $now = ['is_verified' => $user->is_verified, 'advance_exempt' => (bool) $user->advance_exempt];
+            if ($now !== $previous && $adminId) {
+                UserEditLog::create([
+                    'user_id' => $user->id,
+                    'edited_by' => $adminId,
+                    'previous_values' => $previous,
+                    'new_values' => $now + ($waived ? ['waived_deposit_orders' => $waived] : []),
+                    'created_at' => now(),
+                ]);
+            }
+
+            return $this->success('Dropshipper updated', [
+                'user' => $user,
+                'waived_deposit_orders' => $waived,
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->failed('Validation failed', $e->errors(), 422);
+        } catch (\Throwable $e) {
+            return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * Open orders still waiting for a deposit that was never paid: the deposit is no longer
+     * needed. Orders with a submitted payment or a recharge waiting for verification are left
+     * alone so the admin can still decide on that money. Returns the waived order numbers.
+     */
+    private function waiveWaitingDeposits(User $user, ?int $adminId): array
+    {
+        $waitingRecharge = \App\Models\WalletTopup::where('user_id', $user->id)->where('status', 'pending')
+            ->whereNotNull('order_id')->pluck('order_id')->all();
+
+        $orders = Order::where('user_id', $user->id)
+            ->where('advance_status', 'pending')
+            ->where(fn ($q) => $q->whereNull('advance_trx_id')->orWhere('advance_trx_id', ''))
+            ->whereNotIn('status', [6, 7, 8, 9, 10, 11, 13])
+            ->when($waitingRecharge, fn ($q) => $q->whereNotIn('id', $waitingRecharge))
+            ->get(['id', 'order_number', 'advance_admin_note']);
+
+        foreach ($orders as $order) {
+            $order->forceFill([
+                'advance_status' => 'none',
+                'advance_amount' => 0,
+                'advance_admin_note' => trim("Deposit not needed: dropshipper exempted by admin #{$adminId}. " . ($order->advance_admin_note ?? '')),
+            ])->save();
+        }
+
+        return $orders->pluck('order_number')->all();
+    }
+
+    /**
      * PATCH /users/ban/{id}
      */
     public function banToggle($id)

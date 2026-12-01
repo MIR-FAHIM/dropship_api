@@ -874,10 +874,13 @@ class OrderAccountingService
             })
             ->count();
 
-        $requiresAdvance = ($completedCount < 5);
+        // The admin can switch the deposit off for a dropshipper (Dropshipper details → advance exempt).
+        $exempt = (bool) User::where('id', $userId)->value('advance_exempt');
+        $requiresAdvance = !$exempt && ($completedCount < 5);
         $defaultAdvanceAmount = 130.00;
 
         return [
+            'advance_exempt' => $exempt,
             'requires_advance' => $requiresAdvance,
             'completed_orders_count' => $completedCount,
             'min_orders_threshold' => 5,

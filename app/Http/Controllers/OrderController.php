@@ -2074,6 +2074,7 @@ class OrderController extends Controller
             $balances = $this->orderAccountingService->calculateUserBalances($userId);
 
             return $this->success('Advance eligibility fetched successfully', [
+                'advance_exempt' => $eligibility['advance_exempt'],
                 'requires_advance' => $eligibility['requires_advance'],
                 'completed_orders_count' => $eligibility['completed_orders_count'],
                 'min_orders_threshold' => $eligibility['min_orders_threshold'],

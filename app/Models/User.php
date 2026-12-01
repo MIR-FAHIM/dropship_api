@@ -103,7 +103,21 @@ class User extends Model
         'whatsapp_consent' => 'boolean',
         'whatsapp_consented_at' => 'datetime',
         'whatsapp_opted_out_at' => 'datetime',
+        // Admin switches (not mass-assignable; set only through UserController::setDropshipperFlags).
+        'verified_at' => 'datetime',
+        'verified_by' => 'integer',
+        'advance_exempt' => 'boolean',
+        'advance_exempt_at' => 'datetime',
+        'advance_exempt_by' => 'integer',
     ];
+
+    /** Verified badge (admin ticked). Not the seller-team verification (seller_verified_at). */
+    protected $appends = ['is_verified'];
+
+    public function getIsVerifiedAttribute(): bool
+    {
+        return !empty($this->attributes['verified_at']);
+    }
 
     public function divisionRelation()
     {

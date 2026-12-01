@@ -280,6 +280,8 @@ Route::prefix('users')->group(function () {
     Route::get('/password-logs', [PasswordManagementController::class, 'logs'])->middleware('admin:accounts');
     Route::put('/update/{id}', [UserController::class, 'updateUser']);
     Route::patch('/ban/{id}', [UserController::class, 'banToggle'])->middleware('admin:accounts');
+    // Verified badge + "no reliability deposit" switch on a dropshipper
+    Route::patch('/{id}/dropshipper-flags', [UserController::class, 'setDropshipperFlags'])->whereNumber('id')->middleware('admin:accounts');
     Route::patch('/unban/{id}', [UserController::class, 'unbanUser'])->middleware('admin:accounts');
     Route::patch('/{id}/employee-status', [UserController::class, 'setEmployeeStatus'])->whereNumber('id')->middleware('admin:accounts');
     Route::delete('/delete/{id}', [UserController::class, 'deleteUser'])->middleware('admin:accounts');
