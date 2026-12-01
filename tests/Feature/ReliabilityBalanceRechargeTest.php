@@ -128,6 +128,24 @@ class ReliabilityBalanceRechargeTest extends TestCase
         $this->assertEquals(0.0, $this->available());
     }
 
+    public function test_rejected_recharge_trx_can_be_submitted_again_but_only_one_is_approved(): void
+    {
+        $h = $this->h($this->reseller);
+        $a = $this->h($this->admin);
+        $first = $this->postJson('/api/wallet/topup', ['amount' => 500, 'payment_method' => 'bkash', 'trx_id' => 'DL168QTSNW'], $h)->assertCreated()->json('data.id');
+
+        // While it is pending the same trx is refused.
+        $this->postJson('/api/wallet/topup', ['amount' => 500, 'payment_method' => 'bkash', 'trx_id' => 'DL168QTSNW'], $h)->assertStatus(422);
+
+        $this->postJson("/api/wallet/topup/{$first}/reject", ['reason' => 'wrong amount'], $a)->assertOk();
+        $second = $this->postJson('/api/wallet/topup', ['amount' => 500, 'payment_method' => 'bkash', 'trx_id' => 'DL168QTSNW'], $h)->assertCreated()->json('data.id');
+
+        // Re-approving the old rejected one would pay the same bKash money twice.
+        $this->postJson("/api/wallet/topup/{$first}/approve", [], $a)->assertStatus(422);
+        $this->postJson("/api/wallet/topup/{$second}/approve", [], $a)->assertOk();
+        $this->assertEquals(500.0, $this->available());
+    }
+
     public function test_recharge_approved_after_the_wallet_was_spent_keeps_the_order_waiting(): void
     {
         $this->wallet(100);

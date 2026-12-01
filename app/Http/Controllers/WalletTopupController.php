@@ -59,9 +59,10 @@ class WalletTopupController extends Controller
                 'receipt_image' => ['nullable', 'string', 'max:255'],
             ]);
 
-            $existing = WalletTopup::where('trx_id', $validated['trx_id'])->first();
+            // A rejected recharge does not block its transaction ID: it can be submitted again.
+            $existing = WalletTopup::where('trx_id', $validated['trx_id'])->where('status', '!=', 'rejected')->first();
             if ($existing) {
-                return $this->failed('This transaction ID has already been submitted.', null, 422);
+                return $this->failed('This transaction ID was already submitted (recharge #' . $existing->id . ', ' . $existing->status . ').', null, 422);
             }
             // The same payment can't also be an order advance.
             if ($usedBy = $this->orderAccountingService->paymentTrxAlreadyUsed($validated['trx_id'])) {
@@ -221,6 +222,8 @@ class WalletTopupController extends Controller
             ]);
 
             return $this->success('Wallet recharge approved successfully.', $topup);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->failed(collect($e->errors())->flatten()->first() ?: 'Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }

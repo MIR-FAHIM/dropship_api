@@ -1028,7 +1028,7 @@ class OrderAccountingService
                     'trx_id' => "A recharge of ৳{$shortfall['pending_recharge']['amount']} for this order (Trx {$shortfall['pending_recharge']['trx_id']}) is already waiting for admin verification.",
                 ]);
             }
-            if (WalletTopup::where('trx_id', $trxId)->exists() || ($usedBy = $this->paymentTrxAlreadyUsed($trxId, (int) $order->id))) {
+            if (WalletTopup::where('trx_id', $trxId)->where('status', '!=', 'rejected')->exists() || ($usedBy = $this->paymentTrxAlreadyUsed($trxId, (int) $order->id))) {
                 throw ValidationException::withMessages(['trx_id' => 'This transaction ID was already used' . (isset($usedBy) && $usedBy ? " for {$usedBy}." : '.')]);
             }
 
@@ -1440,6 +1440,17 @@ class OrderAccountingService
             $topup = WalletTopup::lockForUpdate()->findOrFail($topup->id);
             if ($topup->status === 'approved') {
                 return $topup;
+            }
+
+            // A rejected recharge's trx can be submitted again; then only one of them may be approved.
+            if (filled($topup->trx_id)) {
+                $other = WalletTopup::where('trx_id', $topup->trx_id)->where('id', '!=', $topup->id)
+                    ->whereIn('status', ['pending', 'approved'])->first();
+                if ($other) {
+                    throw ValidationException::withMessages([
+                        'status' => ["Transaction {$topup->trx_id} is also on recharge #{$other->id} ({$other->status}). Approve only one of them."],
+                    ]);
+                }
             }
 
             $topup->update([
