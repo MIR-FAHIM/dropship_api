@@ -373,6 +373,8 @@ Route::prefix('orders')->group(function () {
     Route::get('/check-advance-requirement', [OrderController::class, 'checkAdvanceRequirement']);
     Route::post('/{id}/pay-advance', [OrderController::class, 'payAdvance'])->middleware('log.payment:advance_pay');
     Route::post('/{id}/approve-advance', [OrderController::class, 'approveAdvance'])->middleware(['log.payment:advance_approve', 'admin:orders']);
+    // Admin takes the reliability deposit from the dropshipper's wallet balance
+    Route::post('/{id}/advance-from-wallet', [OrderController::class, 'adminAdvanceFromWallet'])->middleware(['log.payment:advance_from_wallet', 'admin:orders']);
     Route::post('/{id}/reject-advance', [OrderController::class, 'rejectAdvance'])->middleware(['log.payment:advance_reject', 'admin:orders']);
     Route::patch('/{id}/admin-note', [OrderController::class, 'updateAdminNote'])->middleware('admin:orders');
     Route::get('/list/{userId}', [OrderController::class, 'listOrdersByUser']);
@@ -503,9 +505,14 @@ Route::prefix('product-attributes')->group(function () {
     Route::delete('/delete/{id}', [ProductAttributeController::class, 'delete']);
 });
 
+// Dropshipper clicked "Continue to Checkout" in the quick order modal (logged in; recorded for the admin report)
+Route::post('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'store']);
+
 Route::prefix('reports')->group(function () {
     Route::get('/dashboard', [ReportController::class, 'dashboard']);
     Route::get('/cashflow-dashboard', [ReportController::class, 'cashflowDashboard'])->middleware('admin:accounts');
+    // Quick order "Continue to Checkout" clicks: tried vs reached checkout vs ordered
+    Route::get('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'index'])->middleware('admin:orders');
     // Who owes whom (CarryBee / vendor / admin / dropshipper) and the admin's final income
     Route::get('/money-board', [\App\Http\Controllers\AdminMoneyBoardController::class, 'index'])->middleware('admin:orders');
 });

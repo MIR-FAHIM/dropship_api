@@ -17,6 +17,7 @@ class PaymentErrorLog extends Model
         'advance_pay' => 'Reliability balance payment',
         'advance_approve' => 'Advance approve (admin)',
         'advance_reject' => 'Advance reject (admin)',
+        'advance_from_wallet' => 'Deposit from wallet (admin)',
         'checkout_advance' => 'Checkout with advance',
     ];
 

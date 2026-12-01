@@ -1050,6 +1050,48 @@ class OrderAccountingService
     }
 
     /**
+     * Admin takes an order's reliability deposit from the dropshipper's wallet balance
+     * (same hold as the dropshipper's own "pay from wallet"), recording who did it.
+     */
+    public function adminTakeAdvanceFromWallet(Order $order, int $adminId, ?float $amount = null, ?string $note = null): Order
+    {
+        return DB::transaction(function () use ($order, $adminId, $amount, $note) {
+            $order = Order::lockForUpdate()->findOrFail($order->id);
+            if ($order->advance_status === 'approved') {
+                throw ValidationException::withMessages(['advance_status' => 'The reliability balance for this order is already confirmed.']);
+            }
+            if ($reason = $this->advanceDecisionBlockReason($order)) {
+                throw ValidationException::withMessages(['advance_status' => $reason]);
+            }
+
+            $required = round((float) ($amount ?: $order->advance_amount ?: 0), 2);
+            if ($required <= 0) {
+                throw ValidationException::withMessages(['amount' => 'Set the deposit amount first: this order has no reliability balance amount.']);
+            }
+
+            User::lockForUpdate()->findOrFail($order->user_id);
+            $available = round($this->calculateUserBalances((int) $order->user_id)['available_balance'], 2);
+            if ($required > $available + 0.001) {
+                throw ValidationException::withMessages([
+                    'amount' => ["The dropshipper's wallet has only ৳{$available} available; the deposit is ৳{$required}. They need to recharge ৳" . round($required - $available, 2) . ' first.'],
+                ]);
+            }
+
+            $this->payAdvanceFromWallet($order, $required);
+
+            $order->refresh()->forceFill([
+                'advance_verified_by' => $adminId,
+                'advance_admin_note' => trim('Taken from the dropshipper\'s wallet by admin #' . $adminId . '. ' . ($note ?? '')),
+            ])->save();
+
+            ResellerTransaction::where('order_id', $order->id)->where('type', 'order_advance')->where('trx_type', 'debit')
+                ->update(['note' => "Reliability balance for order #{$order->order_number} taken from wallet by admin #{$adminId}"]);
+
+            return $order->refresh();
+        });
+    }
+
+    /**
      * After an order-linked recharge is approved: take the order's deposit from the wallet.
      * Skipped (the order keeps waiting) when the deposit was settled another way meanwhile
      * or the wallet no longer has enough.

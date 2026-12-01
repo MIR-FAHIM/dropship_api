@@ -758,6 +758,13 @@ class OrderController extends Controller
             DB::commit();
             $transactionStarted = false;
 
+            // Quick order: mark the "Continue to Checkout" attempt as ordered (Checkout Attempts report).
+            try {
+                \App\Models\CheckoutAttempt::markOrdered($request->input('checkout_attempt_uid'), $order);
+            } catch (\Throwable $e) {
+                Log::warning('Could not link checkout attempt to order', ['order_id' => $order->id, 'error' => $e->getMessage()]);
+            }
+
             $order->load(['items', 'user', 'vendor.user']);
             $formattedTotal = number_format((float) $order->total, 2, '.', '');
 
@@ -2202,6 +2209,50 @@ class OrderController extends Controller
      * POST /orders/{id}/approve-advance
      * Admin Quick-Approve order advance.
      */
+    /**
+     * POST /orders/{id}/advance-from-wallet  {amount?, note?}  (admin:orders)
+     * Admin takes the order's reliability deposit from the dropshipper's wallet balance.
+     */
+    public function adminAdvanceFromWallet(Request $request, $id)
+    {
+        try {
+            $order = Order::find($id);
+            if (!$order) {
+                return $this->failed('Order not found', null, 404);
+            }
+            $validated = $request->validate([
+                'amount' => ['nullable', 'numeric', 'min:1', 'max:100000'],
+                'note' => ['nullable', 'string', 'max:500'],
+            ]);
+            $adminId = (int) $request->user()->id;
+
+            $order = $this->orderAccountingService->adminTakeAdvanceFromWallet(
+                $order,
+                $adminId,
+                isset($validated['amount']) ? (float) $validated['amount'] : null,
+                $validated['note'] ?? null
+            );
+
+            $this->notificationService->createNotificationSafely([
+                'title'      => 'Reliability balance confirmed',
+                'subtitle'   => '৳' . number_format((float) $order->advance_amount, 0) . " for Order {$order->order_number} was taken from your wallet balance by admin.",
+                'created_by' => $adminId,
+                'send_to'    => $order->user_id,
+                'is_seen'    => false,
+                'type'       => 'payment',
+                'is_active'  => true,
+                'image'      => null,
+                'module'     => 'order',
+            ]);
+
+            return $this->success('Reliability balance taken from the dropshipper\'s wallet.', ['order' => $order]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->failed(collect($e->errors())->flatten()->first() ?: 'Validation failed', $e->errors(), 422);
+        } catch (\Throwable $e) {
+            return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
+        }
+    }
+
     public function approveAdvance(Request $request, $id)
     {
         try {

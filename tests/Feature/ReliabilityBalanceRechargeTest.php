@@ -146,6 +146,36 @@ class ReliabilityBalanceRechargeTest extends TestCase
         $this->assertEquals(500.0, $this->available());
     }
 
+    public function test_admin_takes_the_deposit_from_the_dropshippers_wallet(): void
+    {
+        $a = $this->h($this->admin);
+        $order = $this->pendingOrder(130);
+
+        // Not enough in the wallet: refused with how much is missing, and logged.
+        $this->wallet(100);
+        $this->postJson("/api/orders/{$order->id}/advance-from-wallet", [], $a)->assertStatus(422)
+            ->assertJsonPath('message', "The dropshipper's wallet has only ৳100 available; the deposit is ৳130. They need to recharge ৳30 first.");
+        $this->assertSame('advance_from_wallet', \App\Models\PaymentErrorLog::latest('id')->value('context'));
+        $this->assertSame('pending', $order->fresh()->advance_status);
+
+        $this->wallet(50);
+        $this->postJson("/api/orders/{$order->id}/advance-from-wallet", [], $a)->assertOk();
+        $order->refresh();
+        $this->assertSame('approved', $order->advance_status);
+        $this->assertSame('wallet', $order->advance_payment_method);
+        $this->assertSame($this->admin->id, $order->advance_verified_by);
+        $this->assertEquals(20.0, $this->available());
+
+        // Only once, and only admins.
+        $this->postJson("/api/orders/{$order->id}/advance-from-wallet", [], $a)->assertStatus(422);
+        $other = $this->pendingOrder(70);
+        $this->postJson("/api/orders/{$other->id}/advance-from-wallet", [], $this->h($this->reseller))->assertStatus(403);
+
+        // Cancelling still gives it back.
+        $this->acc->refundOrderAdvance($order, 'cancelled');
+        $this->assertEquals(150.0, $this->available());
+    }
+
     public function test_recharge_approved_after_the_wallet_was_spent_keeps_the_order_waiting(): void
     {
         $this->wallet(100);
