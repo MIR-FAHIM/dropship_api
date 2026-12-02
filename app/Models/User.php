@@ -107,6 +107,7 @@ class User extends Model
         'verified_at' => 'datetime',
         'verified_by' => 'integer',
         'advance_exempt' => 'boolean',
+        'show_support_on_invoice' => 'boolean',
         'advance_exempt_at' => 'datetime',
         'advance_exempt_by' => 'integer',
     ];

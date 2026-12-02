@@ -260,6 +260,13 @@ Route::prefix('landing-page-orders')->group(function () {
     Route::post('/pass-order-to-reseller-brain/{id}', [LandingPageOrderController::class, 'passOrderToResellerBrain']);
 });
 
+// The logged-in user's own profile (reseller panel → Profile → Info / Contact)
+Route::prefix('me/profile')->group(function () {
+    Route::get('/', [\App\Http\Controllers\MyProfileController::class, 'show']);
+    Route::put('/info', [\App\Http\Controllers\MyProfileController::class, 'updateInfo']);
+    Route::put('/contact', [\App\Http\Controllers\MyProfileController::class, 'updateContact']);
+});
+
 Route::prefix('users')->group(function () {
     Route::post('/dropshipper-register', [UserController::class, 'dropshipperRegister'])->withoutMiddleware('token');
     Route::post('/create', [UserController::class, 'createUser'])->withoutMiddleware('token');
