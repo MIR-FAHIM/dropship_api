@@ -208,6 +208,26 @@ Route::prefix('leads')->middleware('admin')->group(function () {
     Route::put('/{id}', [LeadController::class, 'update'])->whereNumber('id');
     Route::delete('/{id}', [LeadController::class, 'destroy'])->whereNumber('id');
     Route::post('/{id}/contact', [LeadController::class, 'contact'])->whereNumber('id');
+    // Nursing funnel: move the lead into "Take Care"
+    Route::post('/{id}/take-care', [\App\Http\Controllers\NursingController::class, 'takeCare'])->whereNumber('id');
+});
+
+// Nursing funnel (admin): board, funnel report, one case, moves, notes
+Route::prefix('nursing')->middleware('admin')->group(function () {
+    Route::get('/', [\App\Http\Controllers\NursingController::class, 'index']);
+    Route::get('/funnel', [\App\Http\Controllers\NursingController::class, 'funnel']);
+    Route::get('/{id}', [\App\Http\Controllers\NursingController::class, 'show'])->whereNumber('id');
+    Route::post('/{id}/stage', [\App\Http\Controllers\NursingController::class, 'stage'])->whereNumber('id');
+    Route::post('/{id}/assign', [\App\Http\Controllers\NursingController::class, 'assign'])->whereNumber('id');
+    Route::post('/{id}/note', [\App\Http\Controllers\NursingController::class, 'note'])->whereNumber('id');
+    Route::put('/{id}/answers', [\App\Http\Controllers\NursingController::class, 'answers'])->whereNumber('id');
+});
+
+// Nursing funnel (dropshipper): Take Care form and setup tasks
+Route::prefix('me/take-care')->group(function () {
+    Route::get('/', [\App\Http\Controllers\TakeCareController::class, 'show']);
+    Route::post('/form', [\App\Http\Controllers\TakeCareController::class, 'form']);
+    Route::post('/tasks', [\App\Http\Controllers\TakeCareController::class, 'tasks']);
 });
 
 // Support Tickets

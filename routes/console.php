@@ -82,7 +82,22 @@ Artisan::command('seller-team:verify {--dry-run : Only list who would get a sell
     $this->info(($this->option('dry-run') ? 'Would verify ' : 'Verified ') . "{$done} dropshipper(s).");
 })->purpose('Give seller codes to dropshippers who already have 10 delivered orders');
 
+// Nursing funnel: inactive dropshippers → leads; orders again → lead closed as reactivated;
+// nursing cases moved on from their delivered / completed orders (safety net for the order hook).
+Artisan::command('leads:sync-inactive', function (\App\Service\NursingService $nursing) {
+    $stats = $nursing->syncInactiveLeads();
+    $moved = 0;
+    \App\Models\NursingCase::whereNotIn('stage', ['dropped', 'professional'])->get()
+        ->each(function ($case) use ($nursing, &$moved) {
+            $before = $case->stage;
+            $nursing->syncProgress($case);
+            $moved += $case->fresh()->stage !== $before ? 1 : 0;
+        });
+    $this->info("Inactive leads: {$stats['created']} created, {$stats['reopened']} reopened, {$stats['reactivated']} reactivated, {$stats['skipped']} skipped. Nursing cases moved: {$moved}.");
+})->purpose('Add inactive dropshippers to the leads list and move nursing cases on from their orders');
+
 // Needs the server cron: * * * * * php /path/to/artisan schedule:run
+Schedule::command('leads:sync-inactive')->dailyAt('08:00')->withoutOverlapping()->onOneServer();
 Schedule::command('facebook:check-pages')->dailyAt('09:00')->withoutOverlapping()->onOneServer();
 Schedule::command('carrybee:catch-up')->everyThirtyMinutes()->withoutOverlapping()->onOneServer();
 Schedule::command('carrybee:reconcile')->dailyAt('04:30')->withoutOverlapping()->onOneServer();

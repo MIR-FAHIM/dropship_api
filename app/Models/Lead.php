@@ -18,9 +18,12 @@ class Lead extends Model
     {
         return array_values(array_unique(array_merge(self::ROLES, LeadRole::pluck('value')->all())));
     }
-    public const STATUSES = ['new', 'contacted', 'converted', 'cancelled'];
+    // reactivated: an auto-inactive lead closed itself because the dropshipper ordered again.
+    public const STATUSES = ['new', 'contacted', 'converted', 'cancelled', 'reactivated'];
     public const FOLLOWUP_TAGS = ['phone_off', 'no_answer', 'call_later', 'messaged', 'interested', 'not_interested'];
-    public const SOURCES = ['manual', 'dropshipper'];
+    // auto_inactive: created by the daily leads:sync-inactive job (see NursingService).
+    public const SOURCES = ['manual', 'dropshipper', 'auto_inactive'];
+    public const INACTIVE_REASONS = ['never_started', 'went_quiet'];
 
     /** Activity types that count as "contacted today". */
     public const CONTACT_TYPES = ['call', 'whatsapp', 'note', 'followup_changed', 'scheduled'];
@@ -28,7 +31,7 @@ class Lead extends Model
     protected $fillable = [
         'name', 'phone', 'phone_normalized', 'role', 'status', 'followup_tag', 'page_link',
         'product_tag_id', 'note', 'next_call_at', 'source', 'user_id', 'assigned_to',
-        'created_by', 'last_contacted_at', 'converted_at',
+        'created_by', 'last_contacted_at', 'converted_at', 'inactive_reason', 'inactive_detected_at',
     ];
 
     protected $casts = [
@@ -39,6 +42,7 @@ class Lead extends Model
         'next_call_at' => 'datetime',
         'last_contacted_at' => 'datetime',
         'converted_at' => 'datetime',
+        'inactive_detected_at' => 'datetime',
     ];
 
     public function productTag(): BelongsTo

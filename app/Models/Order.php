@@ -57,6 +57,10 @@ class Order extends Model
             if ($order->wasChanged('status') || $order->wasChanged('payment_status')) {
                 \App\Service\PartnerWebhookService::orderStatusChanged($order);
             }
+            // Nursing funnel: first delivered order / 5 completed orders move the dropshipper on.
+            if ($order->wasChanged('status')) {
+                \App\Service\NursingService::onOrderStatusChanged($order);
+            }
         });
     }
 
