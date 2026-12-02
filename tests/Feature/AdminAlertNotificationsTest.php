@@ -146,4 +146,31 @@ class AdminAlertNotificationsTest extends TestCase
 
         $this->assertCount(2, $this->adminInApp('New dropshipper'), 'in-app alert still saved');
     }
+
+    public function test_take_care_form_alerts_admins_but_not_when_an_admin_fills_it_in(): void
+    {
+        $answers = [
+            'has_facebook_page' => false, 'whatsapp_business' => true, 'instagram' => false, 'linkedin' => false,
+            'understands_dropshipping' => true, 'sold_on_facebook' => false, 'has_ecommerce' => false, 'sales_experience' => false,
+            'uses_ai' => false, 'can_talk_to_customers' => false, 'tried_reseller_platform' => false, 'age_range' => '25_34',
+            'sales_rating' => 1, 'time_available' => '2_4h',
+        ];
+
+        $this->postJson('/api/me/take-care/form', $answers, $this->headers($this->dropshipper))->assertOk();
+
+        $this->assertCount(2, $this->adminInApp('New Take Care form'));
+        $this->assertCount(1, $this->pushes);
+        $this->assertSame('New Take Care form', $this->pushes[0]['title']);
+        $this->assertSame("Rahim (01711111111) filled in the Take Care form. Score 2.5/10 · 🌱 Beginner · ⚠ can't talk to customers.", $this->pushes[0]['body']);
+        $this->assertSame('nursing_form', $this->pushes[0]['data']['type']);
+
+        // Sending it again is an update.
+        $this->postJson('/api/me/take-care/form', $answers, $this->headers($this->dropshipper))->assertOk();
+        $this->assertSame('Take Care form updated', $this->pushes[1]['title']);
+
+        // An admin filling it in for them: no alert.
+        $caseId = \App\Models\NursingCase::where('user_id', $this->dropshipper->id)->value('id');
+        $this->putJson("/api/nursing/{$caseId}/answers", $answers, $this->headers($this->admin))->assertOk();
+        $this->assertCount(2, $this->pushes);
+    }
 }

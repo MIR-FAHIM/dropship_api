@@ -366,8 +366,9 @@ class NursingService
     public function submitForm(User $user, array $input, ?int $actorId = null): NursingCase
     {
         $answers = $this->validateAnswers($input);
+        $wasSubmitted = (bool) NursingCase::where('user_id', $user->id)->whereNotNull('form_submitted_at')->value('id');
 
-        return DB::transaction(function () use ($user, $answers, $actorId) {
+        $case = DB::transaction(function () use ($user, $answers, $actorId) {
             $case = NursingCase::where('user_id', $user->id)->first();
             if (!$case || $case->stage === NursingCase::STAGE_DROPPED) {
                 $case = $this->startCase($user, 'self_form', $actorId ?? $user->id);
@@ -401,6 +402,42 @@ class NursingService
 
             return $case->fresh();
         });
+
+        // Tell the admins (in-app + push) when the dropshipper fills it in themselves.
+        if (!$actorId || $actorId === $user->id) {
+            $this->alertAdminsFormSubmitted($user, $case, $wasSubmitted);
+        }
+
+        return $case;
+    }
+
+    private function alertAdminsFormSubmitted(User $user, NursingCase $case, bool $updated): void
+    {
+        try {
+            $bands = ['beginner' => '🌱 Beginner', 'growing' => '🌿 Growing', 'ready' => '🌳 Ready'];
+            $flags = collect($case->flags ?? [])->map(fn ($f) => ['cannot_talk_to_customers' => "can't talk to customers", 'little_time' => 'less than 1h a day'][$f] ?? $f);
+            $who = $user->name ?: 'A dropshipper';
+            $subtitle = "{$who} ({$user->phone}) " . ($updated ? 'updated' : 'filled in') . " the Take Care form. "
+                . "Score {$case->score}/10 · " . ($bands[$case->score_band] ?? $case->score_band)
+                . ($flags->isNotEmpty() ? ' · ⚠ ' . $flags->implode(', ') : '') . '.';
+
+            app(AdminAlertService::class)->send(
+                $updated ? 'Take Care form updated' : 'New Take Care form',
+                $subtitle,
+                [
+                    'type' => 'nursing_form',
+                    'nursing_case_id' => (string) $case->id,
+                    'user_id' => (string) $user->id,
+                    'score' => (string) $case->score,
+                    'url' => '/admin-panel/nursing',
+                ],
+                $user->id,
+                'nursing',
+                'nursing'
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Take Care admin alert failed', ['user_id' => $user->id, 'error' => $e->getMessage()]);
+        }
     }
 
     /** Tasks that follow from the answers; keeps "done" dates of tasks already done. */
