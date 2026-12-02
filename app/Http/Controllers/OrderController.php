@@ -1148,7 +1148,10 @@ class OrderController extends Controller
 
                 // Line items
                 'items'            => ['nullable', 'array', 'min:1'],
-                'items.*.id'       => ['required', 'integer', 'distinct'],
+                // id: an existing line. A new line has no id and names the line it was split from
+                // (same product, another variant), e.g. qty 2 → one Red + one Blue.
+                'items.*.id'       => ['nullable', 'integer', 'distinct'],
+                'items.*.split_from_id' => ['nullable', 'integer'],
                 'items.*.product_id' => ['nullable', 'integer', 'exists:products,id'],
                 'items.*.expected_product_id' => ['nullable', 'integer'],
                 'items.*.qty'      => ['required_with:items', 'integer', 'min:1'],
@@ -1168,15 +1171,109 @@ class OrderController extends Controller
 
             // Process order items
             $replacement = null;
+            $addedItems = collect();
+            $removedItems = collect();
             if (isset($validated['items'])) {
-                $submittedIds = collect($validated['items'])->pluck('id')->map(fn ($itemId) => (int) $itemId)->sort()->values();
-                if ($submittedIds->all() !== $order->items->pluck('id')->sort()->values()->all()) {
+                $orderItemIds = $order->items->pluck('id')->map(fn ($itemId) => (int) $itemId);
+                $submittedIds = collect($validated['items'])->pluck('id')->filter()->map(fn ($itemId) => (int) $itemId);
+                if ($submittedIds->diff($orderItemIds)->isNotEmpty()) {
                     DB::rollBack();
                     return $this->failed('Items must match the existing order lines. Reload the order and try again.', null, 422);
                 }
+
+                // New lines: a split of an existing line of the same product (another variant).
+                foreach ($validated['items'] as $itemData) {
+                    if (!empty($itemData['id'])) {
+                        continue;
+                    }
+                    $source = $order->items->firstWhere('id', (int) ($itemData['split_from_id'] ?? 0));
+                    if (!$source) {
+                        DB::rollBack();
+                        return $this->failed('A new line must be split from an existing line of this order. Reload the order and try again.', null, 422);
+                    }
+                    if (isset($itemData['product_id']) && (int) $itemData['product_id'] !== (int) $source->product_id) {
+                        DB::rollBack();
+                        return $this->failed('A split line must be the same product. To change the product, use Replace on the line.', null, 422);
+                    }
+                }
+
+                // A removed line is only allowed if its product is still in the order (merging a split back).
+                $removedItems = $order->items->reject(fn (OrderItem $item) => $submittedIds->contains((int) $item->id));
+                $keptProductIds = collect($validated['items'])->map(function ($itemData) use ($order) {
+                    if (!empty($itemData['id'])) {
+                        return (int) ($itemData['product_id'] ?? $order->items->firstWhere('id', (int) $itemData['id'])->product_id);
+                    }
+
+                    return (int) $order->items->firstWhere('id', (int) $itemData['split_from_id'])->product_id;
+                });
+                foreach ($removedItems as $removed) {
+                    if (!$keptProductIds->contains((int) $removed->product_id)) {
+                        DB::rollBack();
+                        return $this->failed("'{$removed->product_name}' can't be removed: every product must stay in the order. Only a split variant line can be removed.", null, 422);
+                    }
+                }
+
+                // The same product + variant twice is one line with a bigger quantity.
+                $variantKeys = collect($validated['items'])->map(function ($itemData) use ($order) {
+                    $base = $order->items->firstWhere('id', (int) ($itemData['id'] ?? $itemData['split_from_id']));
+                    $productId = (int) ($itemData['product_id'] ?? $base->product_id);
+                    $attributeId = array_key_exists('attribute_id', $itemData) ? (int) ($itemData['attribute_id'] ?? 0) : (int) ($base->attribute_id ?? 0);
+
+                    return $productId . ':' . $attributeId;
+                });
+                if ($variantKeys->duplicates()->isNotEmpty()) {
+                    DB::rollBack();
+                    return $this->failed('The same variant is on two lines. Choose a different variant for each line, or put them on one line with a bigger quantity.', null, 422);
+                }
+
                 $subtotal = 0.0;
 
                 foreach ($validated['items'] as $itemData) {
+                    if (empty($itemData['id'])) {
+                        // New split line: copies product, vendor and prices from the line it was split from.
+                        $source = $order->items->firstWhere('id', (int) $itemData['split_from_id']);
+                        $qty = (int) $itemData['qty'];
+                        $resellerPrice = round((float) $itemData['reseller_price'], 2);
+                        $adminPrice = round((float) ($source->admin_price ?? $source->product?->admin_price ?? $source->unit_price ?? 0), 2);
+                        $unitPrice = round((float) ($source->unit_price ?? $source->product?->unit_price ?? 0), 2);
+                        if ($resellerPrice < $adminPrice) {
+                            DB::rollBack();
+                            return $this->failed("Reseller selling price (৳{$resellerPrice}) cannot be less than admin base price (৳{$adminPrice}) for '{$source->product_name}'.", ['product_id' => $source->product_id], 422);
+                        }
+                        $attributeId = !empty($itemData['attribute_id']) ? (int) $itemData['attribute_id'] : null;
+                        if ($attributeId) {
+                            $attribute = ProductAttribute::where('id', $attributeId)->where('product_id', $source->product_id)->first();
+                            if (!$attribute) {
+                                DB::rollBack();
+                                return $this->failed('Selected product attribute does not belong to this product.', ['attribute_id' => $attributeId], 422);
+                            }
+                            if (isset($attribute->is_active) && !$attribute->is_active) {
+                                DB::rollBack();
+                                return $this->failed('The selected variant is not active.', ['attribute_id' => $attributeId], 422);
+                            }
+                        }
+
+                        $lineTotal = round($qty * $resellerPrice, 2);
+                        $subtotal += $lineTotal;
+                        $addedItems->push(OrderItem::create([
+                            'order_id' => $order->id,
+                            'product_id' => $source->product_id,
+                            'shop_id' => $source->shop_id,
+                            'product_name' => $source->product_name,
+                            'sku' => $source->sku,
+                            'attribute_id' => $attributeId,
+                            'unit_price' => $unitPrice,
+                            'admin_price' => $adminPrice,
+                            'reseller_price' => $resellerPrice,
+                            'qty' => $qty,
+                            'line_total' => $lineTotal,
+                            'line_total_reseller_profit' => round($qty * ($resellerPrice - $adminPrice), 2),
+                            'status' => $source->status,
+                            'note' => $itemData['note'] ?? null,
+                        ]));
+                        continue;
+                    }
+
                     $existingItem = $order->items->firstWhere('id', (int) $itemData['id']);
                     if (array_key_exists('expected_product_id', $itemData)
                         && (int) $itemData['expected_product_id'] !== (int) $existingItem->product_id) {
@@ -1268,6 +1365,14 @@ class OrderController extends Controller
                         'status' => $isReplacement ? 1 : $existingItem->status,
                         'note' => $itemData['note'] ?? $existingItem->note,
                     ]);
+                }
+
+                if ($replacement && ($addedItems->isNotEmpty() || $removedItems->isNotEmpty())) {
+                    DB::rollBack();
+                    return $this->failed('Replace the product and split variants in two steps: save the replacement first, then add the variant lines.', null, 422);
+                }
+                foreach ($removedItems as $removed) {
+                    $removed->delete();
                 }
             } else {
                 $subtotal = (float) $order->items->sum('line_total');
@@ -1423,9 +1528,20 @@ class OrderController extends Controller
                     'order_id' => $order->id,
                     'order_item_id' => $item->id,
                     'admin_id' => $request->user()->id,
-                    'action' => $previous['product_id'] !== $current['product_id'] ? 'product_replaced' : 'item_updated',
-                    'previous_values' => $previous,
+                    'action' => $previous === null ? 'item_added'
+                        : ($previous['product_id'] !== $current['product_id'] ? 'product_replaced' : 'item_updated'),
+                    'previous_values' => $previous ?? [],
                     'new_values' => $current,
+                ]);
+            }
+            foreach ($removedItems as $removed) {
+                OrderItemChangeLog::create([
+                    'order_id' => $order->id,
+                    'order_item_id' => $removed->id,
+                    'admin_id' => $request->user()->id,
+                    'action' => 'item_removed',
+                    'previous_values' => $originalItems->get($removed->id) ?? [],
+                    'new_values' => [],
                 ]);
             }
 

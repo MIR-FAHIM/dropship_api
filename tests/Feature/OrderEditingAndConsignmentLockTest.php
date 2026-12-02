@@ -671,5 +671,84 @@ class OrderEditingAndConsignmentLockTest extends TestCase
         $this->withToken($this->adminToken)->postJson("/api/delivery-companies/carrybee/{$this->vendor->id}/orders", $payload)->assertConflict();
         $this->assertDatabaseMissing('carry_bee_order_create_forms', ['order_id' => $order->id]);
     }
-}
 
+    /* ---------- one product, two variants (qty 2 → Red + Blue) ---------- */
+
+    private function splitPayload(Order $order, array $lines): array
+    {
+        $subtotal = collect($lines)->sum(fn ($l) => $l['qty'] * $l['reseller_price']);
+
+        return ['items' => $lines, 'shipping_fee' => 100, 'discount' => 0, 'total' => $subtotal + 100];
+    }
+
+    public function test_admin_splits_a_line_into_two_variants_of_the_same_product(): void
+    {
+        $order = $this->createTestOrder();
+        $line = $order->items()->first();
+
+        $this->authPutJson("/api/orders/update/{$order->id}", $this->splitPayload($order, [
+            ['id' => $line->id, 'product_id' => $this->product1->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+            ['split_from_id' => $line->id, 'product_id' => $this->product1->id, 'qty' => 1, 'reseller_price' => 850, 'attribute_id' => $this->attr2->id],
+        ]))->assertOk();
+
+        $items = $order->fresh()->items()->orderBy('id')->get();
+        $this->assertCount(2, $items);
+        $this->assertSame([$this->attr1->id, $this->attr2->id], $items->pluck('attribute_id')->map(fn ($v) => (int) $v)->all());
+        $new = $items->last();
+        $this->assertSame($this->product1->id, (int) $new->product_id);
+        $this->assertSame($this->vendor->id, (int) $new->shop_id);
+        $this->assertEquals(600.0, (float) $new->admin_price); // base prices copied, not trusted from the request
+        $this->assertEquals(500.0, (float) $new->unit_price);
+        $this->assertEquals(1650.0, (float) $order->fresh()->subtotal);
+        $this->assertEquals(1750.0, (float) $order->fresh()->total);
+        $this->assertSame(1, OrderItemChangeLog::where('order_id', $order->id)->where('action', 'item_added')->count());
+
+        // Merge back: remove the split line, put qty 2 on the first.
+        $this->authPutJson("/api/orders/update/{$order->id}", $this->splitPayload($order, [
+            ['id' => $items->first()->id, 'product_id' => $this->product1->id, 'qty' => 2, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+        ]))->assertOk();
+        $this->assertSame(1, $order->fresh()->items()->count());
+        $this->assertSame(1, OrderItemChangeLog::where('order_id', $order->id)->where('action', 'item_removed')->count());
+    }
+
+    public function test_split_lines_are_refused_when_they_break_the_order(): void
+    {
+        $order = $this->createTestOrder();
+        $line = $order->items()->first();
+        $url = "/api/orders/update/{$order->id}";
+
+        // Same variant twice.
+        $this->authPutJson($url, $this->splitPayload($order, [
+            ['id' => $line->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+            ['split_from_id' => $line->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+        ]))->assertUnprocessable();
+
+        // Another product's variant / another product on a split line.
+        $this->authPutJson($url, $this->splitPayload($order, [
+            ['id' => $line->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+            ['split_from_id' => $line->id, 'product_id' => $this->product2->id, 'qty' => 1, 'reseller_price' => 900],
+        ]))->assertUnprocessable();
+
+        // New line without a source line.
+        $this->authPutJson($url, $this->splitPayload($order, [
+            ['id' => $line->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+            ['qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr2->id],
+        ]))->assertUnprocessable();
+
+        // Price under the base price on the new line.
+        $this->authPutJson($url, $this->splitPayload($order, [
+            ['id' => $line->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+            ['split_from_id' => $line->id, 'qty' => 1, 'reseller_price' => 100, 'attribute_id' => $this->attr2->id],
+        ]))->assertUnprocessable();
+
+        // Removing the only line of a product.
+        $second = $order->items()->create(['product_id' => $this->product2->id, 'shop_id' => $this->vendor->id, 'product_name' => 'Denim Pants',
+            'qty' => 1, 'unit_price' => 700, 'admin_price' => 800, 'reseller_price' => 1000, 'line_total' => 1000, 'line_total_reseller_profit' => 200, 'status' => 1]);
+        $this->authPutJson($url, $this->splitPayload($order, [
+            ['id' => $line->id, 'qty' => 1, 'reseller_price' => 800, 'attribute_id' => $this->attr1->id],
+        ]))->assertUnprocessable();
+
+        $this->assertSame(2, $order->fresh()->items()->count());
+        $this->assertNotNull($second->fresh());
+    }
+}
