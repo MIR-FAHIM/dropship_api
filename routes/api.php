@@ -767,7 +767,9 @@ Route::prefix('paymentmethods')->group(function () {
     Route::get('/get-payment-methods', [UserBankAccountController::class, 'getPaymentMethod']);
     Route::get('/get-user-bank-accounts/{id}', [UserBankAccountController::class, 'getUserBankAccount']);
     Route::post('/add-user-bank-account', [UserBankAccountController::class, 'addUserBankAccount']);
-    Route::post('/add-payment-method', [UserBankAccountController::class, 'addPaymentMethod']);
+    Route::put('/update-user-bank-account/{id}', [UserBankAccountController::class, 'updateUserBankAccount'])->whereNumber('id');
+    Route::delete('/delete-user-bank-account/{id}', [UserBankAccountController::class, 'deleteUserBankAccount'])->whereNumber('id');
+    Route::post('/add-payment-method', [UserBankAccountController::class, 'addPaymentMethod'])->middleware('admin:accounts');
 });
 
 Route::prefix('vendor-carrybee-credentials')->group(function () {

@@ -692,8 +692,12 @@ class OrderAccountingService
 
             $paymentMethod = 'bank';
             if ($bankId) {
-                $bank = \App\Models\UserBankAccount::find($bankId);
-                $paymentMethod = (string) ($bank?->payment_method_id ?: 'bank');
+                // Only the user's own, active payout account.
+                $bank = \App\Models\UserBankAccount::where('id', $bankId)->where('user_id', $userId)->where('is_active', true)->first();
+                if (!$bank) {
+                    throw ValidationException::withMessages(['bank_id' => ['Choose one of your own active payment accounts.']]);
+                }
+                $paymentMethod = (string) ($bank->payment_method_id ?: 'bank');
             }
 
             return WithdrawRequest::create([
