@@ -668,7 +668,8 @@ Route::prefix('tasks')->group(function () {
 });
 Route::prefix('notifications')->group(function () {
 
-    Route::get('/all-list', [NotificationController::class, 'getAllNotification']);
+    // Every user's notifications: admins only
+    Route::get('/all-list', [NotificationController::class, 'getAllNotification'])->middleware('admin');
     Route::get('/user/{userId}', [NotificationController::class, 'getNotificationByUser']);
     Route::patch('/read-unread/{id}', [NotificationController::class, 'readUnread']);
     Route::patch('/mark-all-read/{userId}', [NotificationController::class, 'markAllAsReadByUser']);

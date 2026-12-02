@@ -28,6 +28,38 @@ class NotificationController extends Controller
 		], $code);
 	}
 
+	private function viewer(Request $request): ?User
+	{
+		return $request->attributes->get('api_user') ?? $request->user();
+	}
+
+	private function isAdmin(?User $user): bool
+	{
+		return $user !== null && (bool) array_intersect(
+			[strtolower((string) $user->user_type), strtolower((string) $user->role)],
+			['admin', 'superadmin']
+		);
+	}
+
+	/** A user reads only their own notifications; admins can read anyone's. */
+	private function canAccess(Request $request, $userId): bool
+	{
+		$viewer = $this->viewer($request);
+
+		return $viewer !== null && ($this->isAdmin($viewer) || (int) $viewer->id === (int) $userId);
+	}
+
+	/** ?audience=user (reseller panel: no admin alerts) or ?audience=admin. */
+	private function applyAudience($query, Request $request)
+	{
+		$audience = $request->input('audience');
+		if (in_array($audience, ['user', 'admin'], true)) {
+			$query->where('audience', $audience);
+		}
+
+		return $query;
+	}
+
 	/**
 	 * GET /notifications
 	 * Returns all notifications (paginated)
@@ -55,7 +87,16 @@ class NotificationController extends Controller
 	public function getNotificationByUser(Request $request, $userId)
 	{
 		try {
-			$query = Notification::where('send_to', $userId);
+			if (!$this->canAccess($request, $userId)) {
+				return $this->failed('You can only view your own notifications.', null, 403);
+			}
+
+			$query = $this->applyAudience(Notification::where('send_to', $userId), $request);
+
+			if ($request->filled('search')) {
+				$search = $request->input('search');
+				$query->where(fn ($q) => $q->where('title', 'like', "%{$search}%")->orWhere('subtitle', 'like', "%{$search}%"));
+			}
 
 			if ($request->filled('is_seen')) {
 				$query->where('is_seen', filter_var($request->is_seen, FILTER_VALIDATE_BOOLEAN));
@@ -69,7 +110,7 @@ class NotificationController extends Controller
 				$query->where('module', $request->module);
 			}
 
-			$baseCountQuery = Notification::where('send_to', $userId);
+			$baseCountQuery = $this->applyAudience(Notification::where('send_to', $userId), $request);
 			$summary = [
 				'total_count' => (clone $baseCountQuery)->count(),
 				'unread_count' => (clone $baseCountQuery)->where('is_seen', false)->count(),
@@ -107,6 +148,11 @@ class NotificationController extends Controller
 			if (!empty($validated['user_id'])) {
 				$query->where('send_to', $validated['user_id']);
 			}
+			// Only your own notification (admins can change any).
+			$viewer = $this->viewer($request);
+			if (!$this->isAdmin($viewer)) {
+				$query->where('send_to', (int) ($viewer?->id ?? 0));
+			}
 
 			$notification = $query->first();
 
@@ -132,7 +178,11 @@ class NotificationController extends Controller
 	public function markAllAsReadByUser(Request $request, $userId)
 	{
 		try {
-			$updatedCount = Notification::where('send_to', $userId)
+			if (!$this->canAccess($request, $userId)) {
+				return $this->failed('You can only change your own notifications.', null, 403);
+			}
+
+			$updatedCount = $this->applyAudience(Notification::where('send_to', $userId), $request)
 				->where('is_seen', false)
 				->update(['is_seen' => true]);
 

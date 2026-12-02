@@ -26,6 +26,7 @@ class NotificationService
 			'is_active'  => $data['is_active'] ?? true,
 			'image'      => $data['image'] ?? null,
 			'module'     => $data['module'] ?? null,
+			'audience'   => ($data['audience'] ?? 'user') === 'admin' ? 'admin' : 'user',
 		]);
 		return $notification;
 	}
@@ -50,6 +51,8 @@ class NotificationService
 				->each(function (User $admin) use ($data) {
 					$this->createNotificationSafely(array_merge($data, [
 						'send_to' => $admin->id,
+						// Admin inbox only: never shown in the reseller panel.
+						'audience' => 'admin',
 					]));
 				});
 		} catch (\Throwable $e) {
