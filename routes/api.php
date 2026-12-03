@@ -117,6 +117,27 @@ Route::prefix('admin/sourcing-requests')->middleware('admin')->group(function ()
 // Admin → Ecommerce Domains: client domains connected to the central storefront (read from the store API).
 Route::get('/admin/ecommerce-stores', [\App\Http\Controllers\AdminEcommerceStoreController::class, 'index'])->middleware('admin');
 
+// Freelance marketplace: dropshippers hire verified partners (connect + monitor; payment outside RB for now).
+Route::prefix('dropshipper/freelance')->group(function () {
+    Route::get('/freelancers', [\App\Http\Controllers\FreelanceController::class, 'freelancers']);
+    Route::get('/freelancers/{id}', [\App\Http\Controllers\FreelanceController::class, 'freelancer'])->whereNumber('id');
+    Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'myHires']);
+    Route::post('/hires', [\App\Http\Controllers\FreelanceController::class, 'requestHire'])->middleware('throttle:10,1');
+    Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'myHire'])->whereNumber('id');
+    Route::post('/hires/{id}/complete', [\App\Http\Controllers\FreelanceController::class, 'complete'])->whereNumber('id');
+    Route::post('/hires/{id}/review', [\App\Http\Controllers\FreelanceController::class, 'review'])->whereNumber('id');
+    Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'dropshipperCancel'])->whereNumber('id');
+    Route::post('/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'dropshipperUpdate'])->whereNumber('id')->middleware('throttle:30,1');
+});
+Route::prefix('admin/freelance')->middleware('admin')->group(function () {
+    Route::get('/freelancers', [\App\Http\Controllers\FreelanceController::class, 'adminFreelancers']);
+    Route::patch('/freelancers/{id}/verify', [\App\Http\Controllers\FreelanceController::class, 'adminVerify'])->whereNumber('id');
+    Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'adminHires']);
+    Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'adminHire'])->whereNumber('id');
+    Route::post('/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'adminUpdate'])->whereNumber('id');
+    Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'adminCancel'])->whereNumber('id');
+});
+
 // Dropshippers send the same product sourcing requests from their own panel.
 Route::prefix('dropshipper/sourcing-requests')->group(function () {
     Route::get('/', [\App\Http\Controllers\PartnerSourcingController::class, 'dropshipperIndex']);
@@ -175,6 +196,15 @@ Route::prefix('marketer')->name('marketer.panel.')->group(function () {
     Route::get('/requirements', [\App\Http\Controllers\PartnerSourcingController::class, 'index'])->name('requirements');
     Route::post('/requirements', [\App\Http\Controllers\PartnerSourcingController::class, 'store'])->middleware('throttle:20,1')->name('requirements.store');
     Route::delete('/requirements/{id}', [\App\Http\Controllers\PartnerSourcingController::class, 'withdraw'])->whereNumber('id')->name('requirements.withdraw');
+    // Freelance marketplace: own listing + hire requests from dropshippers
+    Route::get('/freelance/profile', [\App\Http\Controllers\FreelanceController::class, 'myListing'])->name('freelance.profile');
+    Route::put('/freelance/profile', [\App\Http\Controllers\FreelanceController::class, 'saveListing'])->name('freelance.profile.save');
+    Route::get('/freelance/hires', [\App\Http\Controllers\FreelanceController::class, 'freelancerHires'])->name('freelance.hires');
+    Route::get('/freelance/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'freelancerHire'])->whereNumber('id')->name('freelance.hire');
+    Route::post('/freelance/hires/{id}/accept', [\App\Http\Controllers\FreelanceController::class, 'accept'])->whereNumber('id')->name('freelance.accept');
+    Route::post('/freelance/hires/{id}/decline', [\App\Http\Controllers\FreelanceController::class, 'decline'])->whereNumber('id')->name('freelance.decline');
+    Route::post('/freelance/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'freelancerCancel'])->whereNumber('id')->name('freelance.cancel');
+    Route::post('/freelance/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'freelancerUpdate'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.updates');
     // F2: where the marketer wants to be paid
     Route::get('/payment-accounts', [\App\Http\Controllers\MarketerPaymentAccountController::class, 'index'])->name('payment-accounts');
     Route::post('/payment-accounts', [\App\Http\Controllers\MarketerPaymentAccountController::class, 'store'])->middleware('throttle:20,1')->name('payment-accounts.store');

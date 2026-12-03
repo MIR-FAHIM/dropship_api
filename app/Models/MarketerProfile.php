@@ -20,16 +20,24 @@ class MarketerProfile extends Model
     public const NICHES = ['gadgets_electronics', 'fashion_beauty', 'home_kitchen', 'health_lifestyle', 'kids_toys', 'general'];
     public const CAMPAIGN_TYPES = ['purchase_website', 'messenger', 'tiktok_shop', 'mixed'];
 
+    /** Freelance marketplace skill types. */
+    public const SKILLS = ['ad_marketer', 'graphic_designer', 'video_editor', 'page_manager', 'content_writer'];
+
     protected $fillable = [
         'user_id', 'avatar', 'agency_logo', 'whatsapp', 'facebook_page', 'portfolio_url',
         'ad_spend_usd', 'campaigns_run', 'niche', 'campaign_type', 'campaign_screenshot',
         'level', 'level_source', 'application_status', 'rejection_reason', 'reviewed_by', 'reviewed_at',
+        'headline', 'bio', 'skills', 'services', 'freelance_listed',
     ];
 
     protected $casts = [
         'ad_spend_usd' => 'float',
         'campaigns_run' => 'integer',
         'reviewed_at' => 'datetime',
+        'skills' => 'array',
+        'services' => 'array',
+        'freelance_listed' => 'boolean',
+        'freelance_verified_at' => 'datetime',
     ];
 
     public function user()
