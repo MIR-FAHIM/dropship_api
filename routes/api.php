@@ -114,6 +114,13 @@ Route::prefix('admin/sourcing-requests')->middleware('admin')->group(function ()
     Route::patch('/{id}', [\App\Http\Controllers\PartnerSourcingController::class, 'adminUpdate'])->whereNumber('id');
 });
 
+// Dropshippers send the same product sourcing requests from their own panel.
+Route::prefix('dropshipper/sourcing-requests')->group(function () {
+    Route::get('/', [\App\Http\Controllers\PartnerSourcingController::class, 'dropshipperIndex']);
+    Route::post('/', [\App\Http\Controllers\PartnerSourcingController::class, 'dropshipperStore'])->middleware('throttle:20,1');
+    Route::delete('/{id}', [\App\Http\Controllers\PartnerSourcingController::class, 'dropshipperWithdraw'])->whereNumber('id');
+});
+
 Route::prefix('admin/marketers')->name('admin.marketers.')->middleware('admin:accounts')->group(function () {
     Route::get('/', [MarketerController::class, 'index'])->name('index');
     Route::post('/', [MarketerController::class, 'create'])->name('create');

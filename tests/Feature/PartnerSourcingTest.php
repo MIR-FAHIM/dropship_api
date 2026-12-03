@@ -142,10 +142,44 @@ class PartnerSourcingTest extends TestCase
         $this->patchJson("/api/admin/sourcing-requests/{$w}", ['status' => 'checking'], $this->h($this->admin))->assertUnprocessable();
     }
 
+    public function test_dropshipper_sends_requests_from_own_panel_and_admin_filters_by_requester(): void
+    {
+        $d = User::factory()->create(['user_type' => 'dropshipper', 'role' => 'customer', 'banned' => 0, 'business_name' => 'Shop BD']);
+        $res = $this->post('/api/dropshipper/sourcing-requests', $this->payload(['client_id' => 999]), $this->h($d))->assertCreated()->json('data');
+        $this->assertSame('dropshipper', $res['requester_type']);
+        $this->assertNull($res['marketer_client_id']);
+        $this->assertTrue(Notification::where('send_to', $this->admin->id)->where('title', 'like', '%Dropshipper sourcing request%')->exists());
+
+        $this->submit($this->marketer);
+
+        // Each side sees only its own.
+        $this->assertSame(1, $this->getJson('/api/dropshipper/sourcing-requests', $this->h($d))->json('data.requests.total'));
+        $this->assertSame(1, $this->getJson('/api/marketer/requirements', $this->h($this->marketer))->json('data.requests.total'));
+
+        $all = $this->getJson('/api/admin/sourcing-requests', $this->h($this->admin))->json('data');
+        $this->assertSame(2, $all['requests']['total']);
+        $this->assertSame(['all' => 2, 'marketer' => 1, 'dropshipper' => 1], $all['requester_open']);
+        $ds = $this->getJson('/api/admin/sourcing-requests?requester=dropshipper', $this->h($this->admin))->json('data');
+        $this->assertSame(1, $ds['requests']['total']);
+        $this->assertSame('dropshipper', $ds['requests']['data'][0]['partner']['user_type']);
+
+        // Admin answers; the dropshipper is notified and can see the price.
+        $this->patchJson("/api/admin/sourcing-requests/{$res['id']}", ['status' => 'confirmed', 'quoted_price_bdt' => 640], $this->h($this->admin))->assertOk();
+        $this->assertTrue(Notification::where('send_to', $d->id)->where('subtitle', 'like', '%640%')->exists());
+
+        $other = $this->post('/api/dropshipper/sourcing-requests', $this->payload(), $this->h($d))->json('data.id');
+        $this->deleteJson("/api/dropshipper/sourcing-requests/{$other}", [], $this->h($d))->assertOk()->assertJsonPath('data.status', 'withdrawn');
+    }
+
     public function test_access_rules(): void
     {
         $d = User::factory()->create(['user_type' => 'dropshipper', 'banned' => 0]);
         $this->post('/api/marketer/requirements', $this->payload(), $this->h($d))->assertForbidden();
+        $this->post('/api/dropshipper/sourcing-requests', $this->payload(), $this->h($this->marketer))->assertForbidden();
+        $vendor = User::factory()->create(['user_type' => 'vendor', 'banned' => 0]);
+        $this->post('/api/dropshipper/sourcing-requests', $this->payload(), $this->h($vendor))->assertForbidden();
+        $mid = $this->submit($this->marketer)->json('data.id');
+        $this->deleteJson("/api/dropshipper/sourcing-requests/{$mid}", [], $this->h($d))->assertNotFound();
         $this->getJson('/api/admin/sourcing-requests', $this->h($this->marketer))->assertForbidden();
         $this->getJson('/api/admin/sourcing-requests', $this->h($d))->assertForbidden();
     }

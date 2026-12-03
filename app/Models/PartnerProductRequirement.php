@@ -4,7 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
-/** Partner Portal F4: a marketer's product sourcing / price confirmation request. */
+/** Partner Portal F4: a marketer's or dropshipper's product sourcing / price confirmation request. */
 class PartnerProductRequirement extends Model
 {
     public const STATUS_PENDING = 'pending';
@@ -14,12 +14,16 @@ class PartnerProductRequirement extends Model
     public const STATUS_WITHDRAWN = 'withdrawn';
     public const OPEN_STATUSES = [self::STATUS_PENDING, self::STATUS_CHECKING];
 
+    public const REQUESTER_MARKETER = 'marketer';
+    public const REQUESTER_DROPSHIPPER = 'dropshipper';
+    public const REQUESTER_TYPES = [self::REQUESTER_MARKETER, self::REQUESTER_DROPSHIPPER];
+
     public const PLATFORMS = ['facebook_instagram', 'tiktok', 'google_youtube', 'other'];
     public const CAMPAIGN_STATUSES = ['active', 'upcoming', 'testing'];
     public const DEADLINES = ['2h', '6h', '24h', 'days', 'date'];
 
     protected $fillable = [
-        'partner_id', 'marketer_client_id', 'product_name', 'product_image', 'campaign_platform',
+        'partner_id', 'requester_type', 'marketer_client_id', 'product_name', 'product_image', 'campaign_platform',
         'daily_budget_usd', 'campaign_status', 'confirmation_deadline', 'deadline_at', 'special_note',
         'status', 'quoted_price_bdt', 'admin_note', 'linked_product_id', 'handled_by', 'responded_at',
     ];

@@ -13,7 +13,8 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Partner Portal F4 — product sourcing requests.
- * Marketer: send a request (product + photo + campaign details + deadline), follow its status.
+ * Marketer or dropshipper: send a request (product + photo + campaign details + deadline), follow its status.
+ * Both use the same table; requester_type ('marketer' | 'dropshipper') says which panel sent it.
  * Admin (sourcing team): see requests by urgency, mark Checking / Confirmed (with price) / Rejected.
  */
 class PartnerSourcingController extends Controller
@@ -22,19 +23,38 @@ class PartnerSourcingController extends Controller
     {
     }
 
+    /* ======================= Dropshipper ======================= */
+
+    /** GET /dropshipper/sourcing-requests — same as the marketer list, for an active dropshipper. */
+    public function dropshipperIndex(Request $request): JsonResponse
+    {
+        return $this->asDropshipper($request) ?? $this->index($request);
+    }
+
+    /** POST /dropshipper/sourcing-requests (multipart) */
+    public function dropshipperStore(Request $request): JsonResponse
+    {
+        return $this->asDropshipper($request) ?? $this->store($request);
+    }
+
+    /** DELETE /dropshipper/sourcing-requests/{id} */
+    public function dropshipperWithdraw(Request $request, int $id): JsonResponse
+    {
+        return $this->asDropshipper($request) ?? $this->withdraw($request, $id);
+    }
+
     /* ======================= Marketer ======================= */
 
     /** GET /marketer/requirements?status=all|open|confirmed|rejected */
     public function index(Request $request): JsonResponse
     {
-        $partnerId = $request->user()->id;
-        $q = Req::with(['client:id,dropshipper_user_id', 'client.dropshipper:id,name,business_name', 'linkedProduct:id,name'])
-            ->where('partner_id', $partnerId)->latest('id');
+        $mine = fn () => Req::where('partner_id', $request->user()->id)->where('requester_type', $this->requesterType($request));
+        $q = $mine()->with(['client:id,dropshipper_user_id', 'client.dropshipper:id,name,business_name', 'linkedProduct:id,name'])->latest('id');
         $this->filterStatus($q, (string) $request->input('status', 'all'));
 
         return $this->ok('Sourcing requests', [
             'requests' => $q->paginate($this->perPage($request)),
-            'counts' => $this->counts(Req::where('partner_id', $partnerId)),
+            'counts' => $this->counts($mine()),
         ]);
     }
 
@@ -59,8 +79,10 @@ class PartnerSourcingController extends Controller
         }
 
         $partner = $request->user();
+        $type = $this->requesterType($request);
         $clientId = null;
-        if (!empty($data['client_id'])) {
+        // Only marketers pick a client; a dropshipper asks for their own shop.
+        if ($type === Req::REQUESTER_MARKETER && !empty($data['client_id'])) {
             $client = MarketerClient::where('marketer_user_id', $partner->id)->whereNull('ended_at')->find($data['client_id']);
             if (!$client) {
                 return response()->json(['status' => 'failed', 'message' => 'That client is not connected to you.',
@@ -80,6 +102,7 @@ class PartnerSourcingController extends Controller
         $path = $request->file('product_image')->store("partner-requirements/{$partner->id}", 'public');
         $req = Req::create([
             'partner_id' => $partner->id,
+            'requester_type' => $type,
             'marketer_client_id' => $clientId,
             'product_name' => trim($data['product_name']),
             'product_image' => $path,
@@ -96,7 +119,7 @@ class PartnerSourcingController extends Controller
         $urgent = in_array($req->confirmation_deadline, ['2h', '6h'], true);
         $who = $partner->business_name ?: $partner->name;
         $this->notifications->createAdminNotifications([
-            'title' => ($urgent ? '🔴 URGENT ' : '') . 'Partner sourcing request',
+            'title' => ($urgent ? '🔴 URGENT ' : '') . ($type === Req::REQUESTER_DROPSHIPPER ? 'Dropshipper' : 'Partner') . ' sourcing request',
             'subtitle' => "{$who}: {$req->product_name} — answer by " . $req->deadline_at->timezone('Asia/Dhaka')->format('d M, h:i A'),
             'created_by' => $partner->id, 'is_seen' => false, 'type' => 'sourcing', 'is_active' => true, 'image' => null, 'module' => 'partner_sourcing',
         ]);
@@ -107,7 +130,7 @@ class PartnerSourcingController extends Controller
     /** DELETE /marketer/requirements/{id} — withdraw a request that is still pending. */
     public function withdraw(Request $request, int $id): JsonResponse
     {
-        $req = Req::where('partner_id', $request->user()->id)->find($id);
+        $req = Req::where('partner_id', $request->user()->id)->where('requester_type', $this->requesterType($request))->find($id);
         if (!$req) {
             return response()->json(['status' => 'failed', 'message' => 'Request not found', 'errors' => null], 404);
         }
@@ -121,14 +144,17 @@ class PartnerSourcingController extends Controller
 
     /* ======================= Admin ======================= */
 
-    /** GET /admin/sourcing-requests?status=open|all|pending|checking|confirmed|rejected|withdrawn&search= */
+    /** GET /admin/sourcing-requests?requester=all|marketer|dropshipper&status=open|all|pending|checking|confirmed|rejected|withdrawn&search= */
     public function adminIndex(Request $request): JsonResponse
     {
         $q = Req::with([
-            'partner:id,name,business_name,phone',
+            'partner:id,name,business_name,phone,user_type',
             'client:id,dropshipper_user_id', 'client.dropshipper:id,name,business_name',
             'linkedProduct:id,name,sku', 'handler:id,name',
         ]);
+        $requester = (string) $request->input('requester', 'all');
+        $byRequester = fn ($query) => in_array($requester, Req::REQUESTER_TYPES, true) ? $query->where('requester_type', $requester) : $query;
+        $byRequester($q);
         $status = (string) $request->input('status', 'open');
         $this->filterStatus($q, $status);
         if ($request->filled('search')) {
@@ -141,7 +167,9 @@ class PartnerSourcingController extends Controller
             ->orderByRaw("CASE WHEN status IN ('pending', 'checking') THEN deadline_at END ASC")
             ->latest('id');
 
-        $base = Req::query();
+        $base = $byRequester(Req::query());
+        // Open work per tab, so each tab can show its own badge.
+        $openBy = Req::whereIn('status', Req::OPEN_STATUSES)->selectRaw('requester_type, COUNT(*) AS n')->groupBy('requester_type')->pluck('n', 'requester_type');
 
         return $this->ok('Sourcing requests', [
             'requests' => $q->paginate($this->perPage($request)),
@@ -149,6 +177,11 @@ class PartnerSourcingController extends Controller
                 'overdue' => (clone $base)->whereIn('status', Req::OPEN_STATUSES)->where('deadline_at', '<', now())->count(),
                 'urgent' => (clone $base)->whereIn('status', Req::OPEN_STATUSES)->where(fn ($w) => $w
                     ->whereIn('confirmation_deadline', ['2h', '6h'])->orWhere('deadline_at', '<=', now()->addHours(6)))->count(),
+            ],
+            'requester_open' => [
+                'all' => (int) $openBy->sum(),
+                'marketer' => (int) ($openBy[Req::REQUESTER_MARKETER] ?? 0),
+                'dropshipper' => (int) ($openBy[Req::REQUESTER_DROPSHIPPER] ?? 0),
             ],
         ]);
     }
@@ -201,10 +234,26 @@ class PartnerSourcingController extends Controller
             ]);
         }
 
-        return $this->ok('Sourcing request updated', $req->fresh(['partner:id,name,business_name,phone', 'linkedProduct:id,name,sku', 'handler:id,name']));
+        return $this->ok('Sourcing request updated', $req->fresh(['partner:id,name,business_name,phone,user_type', 'linkedProduct:id,name,sku', 'handler:id,name']));
     }
 
     /* ======================= helpers ======================= */
+
+    /** Marketer logins only reach marketer.panel.* routes, so any other route here is the dropshipper panel. */
+    private function requesterType(Request $request): string
+    {
+        return $request->routeIs('marketer.panel.*') ? Req::REQUESTER_MARKETER : Req::REQUESTER_DROPSHIPPER;
+    }
+
+    private function asDropshipper(Request $request): ?JsonResponse
+    {
+        $user = $request->user();
+        if ($user?->user_type !== 'dropshipper' || (int) $user->banned !== 0) {
+            return response()->json(['status' => 'failed', 'message' => 'Only an active dropshipper account can send sourcing requests.', 'errors' => null], 403);
+        }
+
+        return null;
+    }
 
     private function filterStatus($q, string $status): void
     {
