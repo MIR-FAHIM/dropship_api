@@ -78,4 +78,11 @@ return [
         'login_url' => env('RESELLERBRAIN_LOGIN_URL', 'https://resellerbrain.com/login'),
     ],
 
+    // Central ecommerce storefront (dropship_store_api_for_ecom): one UI, many client domains.
+    'store_api' => [
+        'url' => rtrim((string) env('STORE_API_URL', 'https://store-api.resellerbrain.com/api'), '/'),
+        'provision_secret' => env('STORE_API_PROVISION_SECRET'),
+        'pages_hostname' => env('STORE_PAGES_HOSTNAME', 'resellerbrain-store.pages.dev'),
+    ],
+
 ];

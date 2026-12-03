@@ -114,6 +114,9 @@ Route::prefix('admin/sourcing-requests')->middleware('admin')->group(function ()
     Route::patch('/{id}', [\App\Http\Controllers\PartnerSourcingController::class, 'adminUpdate'])->whereNumber('id');
 });
 
+// Admin → Ecommerce Domains: client domains connected to the central storefront (read from the store API).
+Route::get('/admin/ecommerce-stores', [\App\Http\Controllers\AdminEcommerceStoreController::class, 'index'])->middleware('admin');
+
 // Dropshippers send the same product sourcing requests from their own panel.
 Route::prefix('dropshipper/sourcing-requests')->group(function () {
     Route::get('/', [\App\Http\Controllers\PartnerSourcingController::class, 'dropshipperIndex']);
