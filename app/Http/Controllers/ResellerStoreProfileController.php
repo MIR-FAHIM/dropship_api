@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ResellerStoreProfile;
+use App\Service\MetaConversionsService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -58,9 +59,57 @@ class ResellerStoreProfileController extends Controller
         }
     }
 
+    /** Accept "1234 5678" or " 1234" pasted from Events Manager: keep digits only. */
+    private function normalizePixelId(Request $request): void
+    {
+        if ($request->has('facebook_pixel_id')) {
+            $raw = trim((string) $request->input('facebook_pixel_id'));
+            $digits = preg_replace('/[ -]+/', '', $raw);
+            $request->merge(['facebook_pixel_id' => $digits === '' ? null : $digits]);
+        }
+    }
+
+    private function isAdmin($user): bool
+    {
+        $roles = array_filter([
+            strtolower((string) ($user->user_type ?? '')),
+            strtolower((string) ($user->role ?? '')),
+        ]);
+
+        return (bool) array_intersect($roles, ['admin', 'superadmin']);
+    }
+
+    /** Only the store's own reseller (or an admin) may change it: it holds their Pixel and Conversions API token. */
+    private function canManage(Request $request, int $resellerId): bool
+    {
+        $user = $request->attributes->get('api_user') ?? $request->user();
+
+        return $user && ((int) $user->id === $resellerId || $this->isAdmin($user));
+    }
+
+    /**
+     * Conversions API token: only replaced when a new one is typed, removed with clear_facebook_capi_token.
+     * It is never sent back to the browser (hidden on the model).
+     */
+    private function tokenChange(Request $request): array
+    {
+        if ($request->boolean('clear_facebook_capi_token')) {
+            return ['facebook_capi_token' => null];
+        }
+
+        $token = trim((string) $request->input('facebook_capi_token', ''));
+
+        return $token === '' ? [] : ['facebook_capi_token' => $token];
+    }
+
     public function add(Request $request)
     {
         try {
+            if (!$this->canManage($request, (int) $request->input('reseller_id'))) {
+                return $this->failed('You can only create your own store profile', null, 403);
+            }
+
+            $this->normalizePixelId($request);
             $validated = $request->validate([
                 'reseller_id' => ['required', 'integer', 'exists:users,id', 'unique:reseller_store_profiles,reseller_id'],
                 'shop_name' => ['nullable', 'string', 'max:255'],
@@ -70,10 +119,15 @@ class ResellerStoreProfileController extends Controller
                 'address' => ['nullable', 'string'],
                 'details' => ['nullable', 'string'],
                 'facebook_url' => ['nullable', 'string', 'max:255'],
+                // Only the numeric ID: the page builds the Pixel script itself, never from reseller input.
+                'facebook_pixel_id' => ['nullable', 'string', 'regex:/^[0-9]{10,20}$/'],
+                'facebook_capi_token' => ['nullable', 'string', 'max:1000'],
                 'website' => ['nullable', 'string', 'max:255'],
                 'theme' => ['nullable', 'string', 'max:255'],
                 'status' => ['nullable', 'string', 'max:50'],
             ]);
+            unset($validated['facebook_capi_token']);
+            $validated += $this->tokenChange($request);
 
             $logoPath = $this->storeLogo($request, (int) $validated['reseller_id']);
             if ($logoPath) {
@@ -99,6 +153,11 @@ class ResellerStoreProfileController extends Controller
                 return $this->failed('Reseller store profile not found', null, 404);
             }
 
+            if (!$this->canManage($request, (int) $profile->reseller_id)) {
+                return $this->failed('You can only edit your own store profile', null, 403);
+            }
+
+            $this->normalizePixelId($request);
             $validated = $request->validate([
                 'reseller_id' => [
                     'sometimes',
@@ -113,10 +172,20 @@ class ResellerStoreProfileController extends Controller
                 'address' => ['sometimes', 'nullable', 'string'],
                 'details' => ['sometimes', 'nullable', 'string'],
                 'facebook_url' => ['sometimes', 'nullable', 'string', 'max:255'],
+                'facebook_pixel_id' => ['sometimes', 'nullable', 'string', 'regex:/^[0-9]{10,20}$/'],
+                'facebook_capi_token' => ['sometimes', 'nullable', 'string', 'max:1000'],
                 'website' => ['sometimes', 'nullable', 'string', 'max:255'],
                 'theme' => ['sometimes', 'nullable', 'string', 'max:255'],
                 'status' => ['sometimes', 'nullable', 'string', 'max:50'],
             ]);
+            unset($validated['facebook_capi_token']);
+            $validated += $this->tokenChange($request);
+
+            // A reseller can't move their store to another account.
+            $user = $request->attributes->get('api_user') ?? $request->user();
+            if (!$this->isAdmin($user)) {
+                unset($validated['reseller_id']);
+            }
 
             $logoPath = $this->storeLogo($request, (int) ($validated['reseller_id'] ?? $profile->reseller_id));
             if ($logoPath) {
@@ -147,6 +216,35 @@ class ResellerStoreProfileController extends Controller
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
+    }
+
+    /**
+     * Facebook Pixel phase 2: send a test event with the code from Events Manager → Test events,
+     * so the reseller sees right away whether their Pixel ID + access token work.
+     */
+    public function metaTest(Request $request, $id, MetaConversionsService $meta)
+    {
+        $profile = ResellerStoreProfile::find($id);
+        if (!$profile) {
+            return $this->failed('Reseller store profile not found', null, 404);
+        }
+        if (!$this->canManage($request, (int) $profile->reseller_id)) {
+            return $this->failed('You can only test your own store', null, 403);
+        }
+
+        $code = trim((string) $request->input('test_event_code', ''));
+        if ($code === '' || mb_strlen($code) > 50) {
+            return $this->failed('Enter the test code from Events Manager → Test events', null, 422);
+        }
+        if (!$profile->facebook_capi_connected) {
+            return $this->failed('Save your Pixel ID and Conversions API access token first', null, 422);
+        }
+
+        $result = $meta->sendTest($profile, $code, $request->userAgent(), $request->ip());
+
+        return $result['ok']
+            ? $this->success('Test event sent. Check Events Manager → Test events.', $result)
+            : $this->failed('Facebook did not accept the test event: ' . $result['error'], $result, 422);
     }
 
     public function getByReseller($resellerId)

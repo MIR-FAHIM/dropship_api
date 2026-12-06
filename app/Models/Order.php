@@ -60,6 +60,8 @@ class Order extends Model
             // Nursing funnel: first delivered order / 5 completed orders move the dropshipper on.
             if ($order->wasChanged('status')) {
                 \App\Service\NursingService::onOrderStatusChanged($order);
+                // Facebook Pixel phase 2: tell the reseller's Pixel a landing page order was delivered.
+                \App\Service\MetaConversionsService::onOrderStatusChanged($order);
             }
         });
     }

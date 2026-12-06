@@ -294,6 +294,7 @@ Route::prefix('reseller-store-profiles')->group(function () {
     Route::post('/add', [ResellerStoreProfileController::class, 'add']);
     Route::post('/update/{id}', [ResellerStoreProfileController::class, 'update']);
     Route::put('/update/{id}', [ResellerStoreProfileController::class, 'update']);
+    Route::post('/{id}/meta-test', [ResellerStoreProfileController::class, 'metaTest']);
     Route::get('/reseller/{resellerId}', [ResellerStoreProfileController::class, 'getByReseller'])->withoutMiddleware('token');
     Route::get('/{id}', [ResellerStoreProfileController::class, 'details'])->withoutMiddleware('token');
 });

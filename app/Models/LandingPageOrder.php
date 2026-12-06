@@ -9,7 +9,23 @@ class LandingPageOrder extends Model
 {
     use HasFactory;
 
-    protected $hidden = ['marketer_client_id'];
+    // Buyer browser info is only for Meta matching: never shown to resellers or in API responses.
+    protected $hidden = ['marketer_client_id', 'fbp', 'fbc', 'client_ip', 'client_user_agent'];
+
+    protected $appends = ['from_facebook_ad'];
+
+    /** UTM sources Facebook / Instagram ads usually carry. */
+    public const FACEBOOK_UTM_SOURCES = ['facebook', 'fb', 'instagram', 'ig', 'meta', 'an', 'messenger'];
+
+    /** True when the buyer came from a Facebook / Instagram ad click (fbclid or a Meta UTM source). */
+    public function getFromFacebookAdAttribute(): bool
+    {
+        if (!empty($this->fbclid)) {
+            return true;
+        }
+
+        return in_array(strtolower(trim((string) $this->utm_source)), self::FACEBOOK_UTM_SOURCES, true);
+    }
 
     protected static function booted(): void
     {
@@ -42,6 +58,19 @@ class LandingPageOrder extends Model
         'status',
         'is_outside_dhaka',
         'source',
+        'fbclid',
+        'utm_source',
+        'utm_medium',
+        'utm_campaign',
+        'utm_content',
+        'fbp',
+        'fbc',
+        'client_ip',
+        'client_user_agent',
+        'event_source_url',
+        'meta_purchase_sent_at',
+        'meta_delivered_sent_at',
+        'meta_last_error',
         'tracking_code',
         'passed_at',
     ];
@@ -53,6 +82,8 @@ class LandingPageOrder extends Model
         'total_amount' => 'float',
         'is_outside_dhaka' => 'boolean',
         'passed_at' => 'datetime',
+        'meta_purchase_sent_at' => 'datetime',
+        'meta_delivered_sent_at' => 'datetime',
     ];
 
     public function resellerProductPage()

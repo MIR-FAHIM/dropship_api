@@ -11,6 +11,7 @@ use App\Models\OrderStatusHistory;
 use App\Models\Product;
 use App\Models\ResellerProductPage;
 use App\Models\Upazila;
+use App\Service\MetaConversionsService;
 use App\Service\NotificationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -55,6 +56,31 @@ class LandingPageOrderController extends Controller
             'division',
             'upazila',
         ];
+    }
+
+    /**
+     * What Meta needs to match the buyer for server-side events: IP, browser, _fbp / _fbc cookies
+     * (fbc is built from fbclid when the cookie is missing) and the page link.
+     */
+    private function buyerBrowserInfo(Request $request, array $validated): array
+    {
+        $fbc = $validated['fbc'] ?? null;
+        if (!$fbc && !empty($validated['fbclid'])) {
+            $fbc = 'fb.1.' . (int) (microtime(true) * 1000) . '.' . $validated['fbclid'];
+        }
+        $url = $validated['page_url'] ?? null;
+        if ($url && !preg_match('#^https?://#i', $url)) {
+            $url = null;
+        }
+        unset($validated['page_url']);
+
+        return array_merge($validated, [
+            'fbp' => !empty($validated['fbp']) ? mb_substr($validated['fbp'], 0, 255) : null,
+            'fbc' => $fbc ? mb_substr($fbc, 0, 600) : null,
+            'client_ip' => $request->ip(),
+            'client_user_agent' => mb_substr((string) $request->userAgent(), 0, 500) ?: null,
+            'event_source_url' => $url ? mb_substr($url, 0, 500) : null,
+        ]);
     }
 
     private function uniqueTrackingCode(): string
@@ -277,7 +303,25 @@ class LandingPageOrderController extends Controller
                 'is_outside_dhaka' => ['nullable', 'boolean'],
                 'source' => ['nullable', 'string', 'max:100'],
                 'tracking_code' => ['nullable', 'string', 'max:100', 'unique:landing_page_orders,tracking_code'],
+                // Ad click info from the page URL; long values are cut, never a reason to lose the order.
+                'fbclid' => ['nullable', 'string', 'max:5000'],
+                'utm_source' => ['nullable', 'string', 'max:5000'],
+                'utm_medium' => ['nullable', 'string', 'max:5000'],
+                'utm_campaign' => ['nullable', 'string', 'max:5000'],
+                'utm_content' => ['nullable', 'string', 'max:5000'],
+                // Meta browser cookies (_fbp / _fbc) and the page link, for server-side events.
+                'fbp' => ['nullable', 'string', 'max:5000'],
+                'fbc' => ['nullable', 'string', 'max:5000'],
+                'page_url' => ['nullable', 'string', 'max:5000'],
             ]);
+
+            foreach (['fbclid' => 500, 'utm_source' => 150, 'utm_medium' => 150, 'utm_campaign' => 150, 'utm_content' => 150] as $key => $max) {
+                if (isset($validated[$key])) {
+                    $validated[$key] = mb_substr(trim($validated[$key]), 0, $max) ?: null;
+                }
+            }
+
+            $validated = $this->buyerBrowserInfo($request, $validated);
 
             $validated = $this->hydrateFromProductPage($validated, usePageOwner: true);
             $validated['quantity'] = $validated['quantity'] ?? 1;
@@ -296,6 +340,8 @@ class LandingPageOrderController extends Controller
 
             $landingOrder = LandingPageOrder::create($validated);
             $this->notifyLandingOrderCreated($landingOrder);
+            // Facebook Pixel phase 2: server-side Purchase (after the response; never blocks the order).
+            MetaConversionsService::orderPlaced($landingOrder);
 
             return $this->success('Landing page order created successfully', $landingOrder->load($this->relations()), 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
