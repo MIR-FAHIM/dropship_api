@@ -129,6 +129,16 @@ Route::prefix('dropshipper/freelance')->group(function () {
     Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'dropshipperCancel'])->whereNumber('id');
     Route::post('/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'dropshipperUpdate'])->whereNumber('id')->middleware('throttle:30,1');
 });
+// WhatsApp CRM (admin panel): inbox, chat, replies, notes.
+Route::prefix('admin/whatsapp')->middleware('admin')->group(function () {
+    Route::get('/status', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'status']);
+    Route::get('/conversations', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'index']);
+    Route::get('/conversations/{id}', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'show'])->whereNumber('id');
+    Route::patch('/conversations/{id}', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'update'])->whereNumber('id');
+    Route::post('/conversations/{id}/messages', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'send'])->whereNumber('id')->middleware('throttle:60,1');
+    Route::post('/conversations/{id}/notes', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'addNote'])->whereNumber('id');
+    Route::get('/messages/{id}/media', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'media'])->whereNumber('id');
+});
 Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::get('/freelancers', [\App\Http\Controllers\FreelanceController::class, 'adminFreelancers']);
     Route::patch('/freelancers/{id}/verify', [\App\Http\Controllers\FreelanceController::class, 'adminVerify'])->whereNumber('id');

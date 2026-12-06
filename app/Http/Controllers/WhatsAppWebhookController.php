@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Service\WhatsAppCloudService;
+use App\Service\WhatsAppCrmService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
@@ -41,11 +42,29 @@ class WhatsAppWebhookController extends Controller
      * Process Meta Webhook Events (Status Receipts & Inbound Messages).
      * POST /api/webhooks/whatsapp
      */
-    public function handle(Request $request)
+    public function handle(Request $request, WhatsAppCrmService $crm)
     {
+        // With WHATSAPP_APP_SECRET set, only Meta-signed calls are accepted (no fake chats in the CRM).
+        $secret = (string) config('services.whatsapp.app_secret');
+        if ($secret !== '') {
+            $expected = 'sha256=' . hash_hmac('sha256', $request->getContent(), $secret);
+            if (!hash_equals($expected, (string) $request->header('X-Hub-Signature-256'))) {
+                Log::warning('WhatsApp webhook rejected: bad signature.', ['ip' => $request->ip()]);
+
+                return response()->json(['status' => 'failed', 'message' => 'Invalid signature'], 401);
+            }
+        }
+
         try {
             $payload = $request->all();
             $result = $this->whatsAppService->processWebhookPayload($payload);
+
+            // WhatsApp CRM (admin panel): conversations, phone-app echoes, history import.
+            try {
+                $crm->ingestPayload($payload);
+            } catch (\Throwable $e) {
+                Log::error('WhatsApp CRM intake error: ' . $e->getMessage());
+            }
 
             return response()->json([
                 'status' => 'success',

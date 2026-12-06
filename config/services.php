@@ -75,6 +75,8 @@ return [
         'activation_template' => trim((string) env('WHATSAPP_ACTIVATION_TEMPLATE', 'dropshipper_activation')),
         'template_language' => trim((string) env('WHATSAPP_TEMPLATE_LANGUAGE', 'bn')),
         'webhook_verify_token' => env('WHATSAPP_WEBHOOK_VERIFY_TOKEN'),
+        // Meta app secret: when set, webhook calls must carry a valid X-Hub-Signature-256 (proves they came from Meta).
+        'app_secret' => env('WHATSAPP_APP_SECRET'),
         'login_url' => env('RESELLERBRAIN_LOGIN_URL', 'https://resellerbrain.com/login'),
     ],
 
