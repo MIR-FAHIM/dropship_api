@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -13,11 +14,21 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // A first run on MySQL stopped after creating an empty wa_conversations (users.id is INT,
+        // the old foreign key wanted BIGINT). Clear such empty leftovers so this can run again.
+        foreach (['wa_conversation_notes', 'wa_messages', 'wa_conversations'] as $leftover) {
+            if (Schema::hasTable($leftover) && DB::table($leftover)->count() === 0) {
+                Schema::drop($leftover);
+            }
+        }
+
+        // users.id is INT UNSIGNED (increments) on this project, so user columns match it and
+        // carry an index instead of a foreign key (same as partner_stores.user_id).
         Schema::create('wa_conversations', function (Blueprint $table) {
             $table->id();
             $table->string('phone', 32)->unique();               // E.164 digits, no '+'
             $table->string('profile_name')->nullable();           // WhatsApp profile / saved contact name
-            $table->foreignId('user_id')->nullable()->constrained('users')->nullOnDelete();
+            $table->unsignedInteger('user_id')->nullable()->index();
             $table->string('contact_type', 20)->default('unknown')->index(); // reseller|marketer|supplier|team|unknown
             $table->string('status', 20)->default('open')->index();          // open|closed
             $table->unsignedInteger('unread_count')->default(0);
@@ -42,7 +53,7 @@ return new class extends Migration
             $table->string('media_path')->nullable();              // downloaded copy (local disk)
             $table->string('status', 20)->default('received');    // received|sending|sent|delivered|read|failed
             $table->string('error', 500)->nullable();
-            $table->foreignId('sent_by')->nullable()->constrained('users')->nullOnDelete();
+            $table->unsignedInteger('sent_by')->nullable();
             $table->timestamp('sent_at')->nullable()->index();     // WhatsApp timestamp
             $table->json('raw')->nullable();
             $table->timestamps();
@@ -52,7 +63,7 @@ return new class extends Migration
         Schema::create('wa_conversation_notes', function (Blueprint $table) {
             $table->id();
             $table->foreignId('conversation_id')->constrained('wa_conversations')->cascadeOnDelete();
-            $table->foreignId('user_id')->nullable()->constrained('users')->nullOnDelete();
+            $table->unsignedInteger('user_id')->nullable();
             $table->text('body');
             $table->timestamps();
         });
