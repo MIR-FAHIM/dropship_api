@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\FreelanceHire as Hire;
 use App\Models\FreelanceHireUpdate;
 use App\Models\MarketerProfile;
+use App\Models\MarketerService;
 use App\Models\User;
 use App\Service\NotificationService;
 use Illuminate\Database\Eloquent\Builder;
@@ -95,6 +96,7 @@ class FreelanceController extends Controller
                 'title' => ['required', 'string', 'min:4', 'max:160'],
                 'brief' => ['required', 'string', 'min:10', 'max:3000'],
                 'budget_note' => ['nullable', 'string', 'max:160'],
+                'service_id' => ['nullable', 'integer'],
             ]);
         } catch (ValidationException $e) {
             return $this->invalid($e);
@@ -102,6 +104,11 @@ class FreelanceController extends Controller
         $freelancer = $this->listedFreelancers()->find($data['freelancer_id']);
         if (!$freelancer) {
             return $this->failed('This freelancer is not available.', 422, ['freelancer_id' => ['Choose a listed freelancer.']]);
+        }
+        // Hiring for one of the freelancer's live services (counts toward that service's stats).
+        if (!empty($data['service_id']) && !MarketerService::where('id', $data['service_id'])->where('user_id', $freelancer->id)
+            ->where('status', MarketerService::STATUS_ACTIVE)->exists()) {
+            return $this->failed('This service is not available.', 422, ['service_id' => ['Choose one of the freelancer\'s live services.']]);
         }
         if (!in_array($data['skill'], $freelancer->marketerProfile->skills ?? [], true)) {
             return $this->failed('This freelancer does not offer that service.', 422, ['skill' => ['Choose one of the freelancer\'s skills.']]);
@@ -112,7 +119,7 @@ class FreelanceController extends Controller
         }
 
         $hire = Hire::create([
-            'dropshipper_id' => $me->id, 'freelancer_id' => $freelancer->id, 'mode' => Hire::MODE_CONNECT,
+            'dropshipper_id' => $me->id, 'freelancer_id' => $freelancer->id, 'service_id' => $data['service_id'] ?? null, 'mode' => Hire::MODE_CONNECT,
             'skill' => $data['skill'], 'title' => trim($data['title']), 'brief' => trim($data['brief']),
             'budget_note' => $data['budget_note'] ?? null, 'status' => Hire::STATUS_REQUESTED,
         ]);
@@ -541,7 +548,7 @@ class FreelanceController extends Controller
         $f = $hire->freelancer;
         $fp = $f?->marketerProfile;
 
-        return $hire->only(['id', 'mode', 'skill', 'title', 'brief', 'budget_note', 'status', 'decline_reason', 'cancel_reason',
+        return $hire->only(['id', 'service_id', 'mode', 'skill', 'title', 'brief', 'budget_note', 'status', 'decline_reason', 'cancel_reason',
             'cancelled_by', 'accepted_at', 'completed_at', 'cancelled_at', 'last_update_at', 'rating', 'review', 'reviewed_at', 'created_at']) + [
             'is_quiet' => $hire->is_quiet,
             'dropshipper' => $d ? ['id' => $d->id, 'name' => $d->name, 'business_name' => $d->business_name]

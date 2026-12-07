@@ -209,6 +209,12 @@ Route::prefix('marketer')->name('marketer.panel.')->group(function () {
     // Freelance marketplace: own listing + hire requests from dropshippers
     Route::get('/freelance/profile', [\App\Http\Controllers\FreelanceController::class, 'myListing'])->name('freelance.profile');
     Route::put('/freelance/profile', [\App\Http\Controllers\FreelanceController::class, 'saveListing'])->name('freelance.profile.save');
+    // Services the partner offers (mockup, descriptions, ad-account proof, YouTube video)
+    Route::get('/freelance/services', [\App\Http\Controllers\MarketerServiceController::class, 'index'])->name('freelance.services');
+    Route::post('/freelance/services', [\App\Http\Controllers\MarketerServiceController::class, 'store'])->middleware('throttle:20,1')->name('freelance.services.store');
+    Route::post('/freelance/services/{id}', [\App\Http\Controllers\MarketerServiceController::class, 'update'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.services.update');
+    Route::patch('/freelance/services/{id}/status', [\App\Http\Controllers\MarketerServiceController::class, 'setStatus'])->whereNumber('id')->name('freelance.services.status');
+    Route::delete('/freelance/services/{id}', [\App\Http\Controllers\MarketerServiceController::class, 'destroy'])->whereNumber('id')->name('freelance.services.destroy');
     Route::get('/freelance/hires', [\App\Http\Controllers\FreelanceController::class, 'freelancerHires'])->name('freelance.hires');
     Route::get('/freelance/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'freelancerHire'])->whereNumber('id')->name('freelance.hire');
     Route::post('/freelance/hires/{id}/accept', [\App\Http\Controllers\FreelanceController::class, 'accept'])->whereNumber('id')->name('freelance.accept');

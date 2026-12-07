@@ -20,7 +20,7 @@ class FreelanceHire extends Model
     public const QUIET_DAYS = 3;
 
     protected $fillable = [
-        'dropshipper_id', 'freelancer_id', 'mode', 'skill', 'title', 'brief', 'budget_note', 'status',
+        'dropshipper_id', 'freelancer_id', 'service_id', 'mode', 'skill', 'title', 'brief', 'budget_note', 'status',
         'decline_reason', 'cancel_reason', 'cancelled_by', 'accepted_at', 'completed_at', 'cancelled_at',
         'last_update_at', 'rating', 'review', 'reviewed_at',
     ];
