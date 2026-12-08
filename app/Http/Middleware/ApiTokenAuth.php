@@ -51,6 +51,17 @@ public function handle(Request $request, Closure $next, $scope = null)
     $request->attributes->set('api_token', $apiToken);
     $request->setUserResolver(fn () => $apiToken->user);
 
+    // Activity report: the first request of the day (Asia/Dhaka) on this token
+    // counts as "used the app today". One cheap insert per token per day.
+    try {
+        $dayStart = now('Asia/Dhaka')->startOfDay();
+        if (!$apiToken->last_used_at || $apiToken->last_used_at->lt($dayStart)) {
+            \App\Models\ActivityLog::record(\App\Models\ActivityLog::APP_ACTIVE, $apiToken->user, $request);
+        }
+    } catch (\Throwable $e) {
+        // never block the request
+    }
+
     // Update last used info
     $apiToken->update([
         'last_used_at' => now(),

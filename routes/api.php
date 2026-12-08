@@ -592,11 +592,17 @@ Route::prefix('product-attributes')->group(function () {
 // Dropshipper clicked "Continue to Checkout" in the quick order modal (logged in; recorded for the admin report)
 Route::post('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'store']);
 
+// "Contact us" clicks (WhatsApp / call / email / form) for the admin activity report. Guests too.
+Route::post('/activity/track', [\App\Http\Controllers\ActivityReportController::class, 'track'])->withoutMiddleware('token')->middleware('throttle:30,1');
+
 Route::prefix('reports')->group(function () {
     Route::get('/dashboard', [ReportController::class, 'dashboard']);
     Route::get('/cashflow-dashboard', [ReportController::class, 'cashflowDashboard'])->middleware('admin:accounts');
     // Quick order "Continue to Checkout" clicks: tried vs reached checkout vs ordered
     Route::get('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'index'])->middleware('admin:orders');
+    // Activity report: what users did today / this week / this month, and who did it
+    Route::get('/activity', [\App\Http\Controllers\ActivityReportController::class, 'index'])->middleware('admin');
+    Route::get('/activity/{key}/users', [\App\Http\Controllers\ActivityReportController::class, 'people'])->where('key', '[a-z_]+')->middleware('admin');
     // Who owes whom (CarryBee / vendor / admin / dropshipper) and the admin's final income
     Route::get('/money-board', [\App\Http\Controllers\AdminMoneyBoardController::class, 'index'])->middleware('admin:orders');
 });
