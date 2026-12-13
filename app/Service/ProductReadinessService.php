@@ -4,6 +4,7 @@ namespace App\Service;
 
 use App\Models\Product;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Product command center: which marketing content a product still needs before
@@ -58,5 +59,88 @@ class ProductReadinessService
         $done = count(array_filter($items, fn ($i) => $i['done']));
 
         return ['items' => $items, 'pending' => count($items) - $done, 'done' => $done, 'total' => count($items)];
+    }
+
+    /* ------------------------------------------------------------------
+     * Phase 4: readiness score 0–100
+     *   content 40 (checklist) · stock 20 · supply 10 (vendor + backup) · campaign 30
+     * ------------------------------------------------------------------ */
+
+    public const FAILED_ORDER_STATUSES = [7, 8, 11, 12]; // cancelled / returned
+
+    /**
+     * @param array|null $checklist pass checklist($p) if already built
+     * @return array{score:int, level:string, parts:array, next:array<int,string>, stock:array, campaign:array}
+     */
+    public static function score(Product $p, ?array $checklist = null): array
+    {
+        $checklist ??= self::checklist($p);
+
+        // Content: share of the checklist that is done.
+        $content = (int) round(40 * $checklist['done'] / max(1, $checklist['total']));
+
+        // Stock: enough for the biggest open stock requirement, else not low.
+        $stockNow = (int) $p->current_stock;
+        $target = (int) DB::table('product_stock_requirements')->where('product_id', $p->id)->where('status', 'open')->max('target_qty');
+        $isLow = $p->low_stock_quantity !== null && $stockNow <= (int) $p->low_stock_quantity;
+        $stock = match (true) {
+            $stockNow <= 0 => 0,
+            $target > 0 => $stockNow >= $target ? 20 : max(5, (int) floor(20 * $stockNow / $target)),
+            $isLow => 10,
+            default => 20,
+        };
+
+        // Supply: a vendor now (6) + a backup vendor / supplier lead that is not rejected (4).
+        $backups = (int) DB::table('product_potential_vendors')->where('product_id', $p->id)->where('status', '!=', 'rejected')->count();
+        $supply = ($p->vendor_id ? 6 : 0) + ($backups > 0 ? 4 : 0);
+
+        // Campaign: dropshippers added (10), someone running ads (10), orders came in since they were added (10).
+        $camp = self::campaignStats($p->id);
+        $campaign = ($camp['dropshippers'] > 0 ? 10 : 0) + ($camp['running'] > 0 ? 10 : 0) + ($camp['orders'] > 0 ? 10 : 0);
+
+        $parts = [
+            ['key' => 'content', 'points' => $content, 'max' => 40],
+            ['key' => 'stock', 'points' => $stock, 'max' => 20],
+            ['key' => 'supply', 'points' => $supply, 'max' => 10],
+            ['key' => 'campaign', 'points' => $campaign, 'max' => 30],
+        ];
+        $score = $content + $stock + $supply + $campaign;
+
+        // What to do next, most useful first.
+        $next = [];
+        if ($checklist['pending'] > 0) $next[] = 'content';
+        if ($stockNow <= 0) $next[] = 'stock_empty';
+        elseif ($target > 0 && $stockNow < $target) $next[] = 'stock_short';
+        elseif ($isLow) $next[] = 'stock_low';
+        if (!$p->vendor_id) $next[] = 'no_vendor';
+        elseif ($backups === 0) $next[] = 'no_backup_vendor';
+        if ($camp['dropshippers'] === 0) $next[] = 'add_dropshippers';
+        elseif ($camp['running'] === 0) $next[] = 'start_campaign';
+        elseif ($camp['orders'] === 0) $next[] = 'no_orders_yet';
+
+        return [
+            'score' => $score,
+            'level' => $score >= 80 ? 'ready' : ($score >= 50 ? 'almost' : 'needs_work'),
+            'parts' => $parts,
+            'next' => $next,
+            'stock' => ['current' => $stockNow, 'is_low' => $isLow, 'open_target' => $target ?: null, 'shortfall' => $target > 0 ? max(0, $target - $stockNow) : 0],
+            'campaign' => $camp,
+            'backup_vendors' => $backups,
+        ];
+    }
+
+    /** @return array{dropshippers:int, running:int, orders:int} orders = this product's orders by campaign dropshippers since they were added */
+    public static function campaignStats(int $productId): array
+    {
+        $rows = DB::table('product_campaign_dropshippers')->where('product_id', $productId)
+            ->selectRaw("COUNT(*) as n, SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) as running")->first();
+        $orders = (int) DB::table('product_campaign_dropshippers as c')
+            ->join('orders as o', fn ($j) => $j->on('o.user_id', '=', 'c.user_id')->on('o.created_at', '>=', 'c.created_at'))
+            ->join('order_items as oi', fn ($j) => $j->on('oi.order_id', '=', 'o.id')->on('oi.product_id', '=', 'c.product_id'))
+            ->where('c.product_id', $productId)
+            ->whereNotIn('o.status', self::FAILED_ORDER_STATUSES)
+            ->distinct()->count('o.id');
+
+        return ['dropshippers' => (int) ($rows->n ?? 0), 'running' => (int) ($rows->running ?? 0), 'orders' => $orders];
     }
 }

@@ -1189,13 +1189,15 @@ class ProductController extends Controller
     private function focusPayload(Product $product): array
     {
         $by = $product->admin_fav_by ? User::select('id', 'name')->find($product->admin_fav_by) : null;
+        $checklist = ProductReadinessService::checklist($product);
 
         return [
             'id' => $product->id,
             'admin_fav' => (bool) $product->admin_fav,
             'admin_fav_at' => $product->admin_fav_at,
             'admin_fav_by' => $by ? ['id' => $by->id, 'name' => $by->name] : null,
-            'checklist' => ProductReadinessService::checklist($product),
+            'checklist' => $checklist,
+            'readiness' => ProductReadinessService::score($product, $checklist),
         ];
     }
 

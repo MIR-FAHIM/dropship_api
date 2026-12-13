@@ -54,6 +54,9 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
+    // The React web app (links sent to dropshippers, e.g. a product page).
+    'frontend_url' => rtrim((string) env('FRONTEND_URL', 'https://resellerbrain.com'), '/'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

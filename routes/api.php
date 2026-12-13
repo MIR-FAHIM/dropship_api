@@ -416,6 +416,15 @@ Route::prefix('products')->group(function () {
         Route::post('/{id}/stock-requirements', [\App\Http\Controllers\ProductSourcingController::class, 'addRequirement'])->whereNumber('id');
         Route::patch('/{id}/stock-requirements/{rid}', [\App\Http\Controllers\ProductSourcingController::class, 'updateRequirement'])->whereNumber(['id', 'rid']);
         Route::delete('/{id}/stock-requirements/{rid}', [\App\Http\Controllers\ProductSourcingController::class, 'removeRequirement'])->whereNumber(['id', 'rid']);
+        // Phase 4: weekly focus board (all pinned products, readiness score, this week's orders)
+        Route::get('/focus-board', [\App\Http\Controllers\ProductFocusBoardController::class, 'index']);
+        // Phase 3: campaign dropshippers + "send to dropshipper"
+        Route::get('/{id}/campaign', [\App\Http\Controllers\ProductCampaignController::class, 'show'])->whereNumber('id');
+        Route::get('/{id}/campaign/candidates', [\App\Http\Controllers\ProductCampaignController::class, 'candidates'])->whereNumber('id');
+        Route::post('/{id}/campaign/send', [\App\Http\Controllers\ProductCampaignController::class, 'send'])->whereNumber('id');
+        Route::post('/{id}/campaign-dropshippers', [\App\Http\Controllers\ProductCampaignController::class, 'add'])->whereNumber('id');
+        Route::patch('/{id}/campaign-dropshippers/{cid}', [\App\Http\Controllers\ProductCampaignController::class, 'update'])->whereNumber(['id', 'cid']);
+        Route::delete('/{id}/campaign-dropshippers/{cid}', [\App\Http\Controllers\ProductCampaignController::class, 'remove'])->whereNumber(['id', 'cid']);
     });
     // Change vendor (admin product page): also updates the auto SKU and open carts, logged.
     Route::get('/{id}/vendor-change/preview', [\App\Http\Controllers\ProductVendorChangeController::class, 'preview'])->whereNumber('id')->middleware('admin');
