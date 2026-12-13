@@ -403,6 +403,20 @@ Route::prefix('products')->group(function () {
     Route::post('/update/{id}', [ProductController::class, 'updateProduct']);
     // Star shown to sellers (5/4/3/2, 1 = low budget, 0 = automatic). Admin only.
     Route::patch('/{id}/star-rating', [ProductController::class, 'setStarRating'])->whereNumber('id')->middleware('admin');
+    // Product command center: focus pin (admin_fav, top of admin list) + content checklist. Admin only.
+    Route::get('/{id}/focus', [ProductController::class, 'focusStatus'])->whereNumber('id')->middleware('admin');
+    Route::patch('/{id}/admin-fav', [ProductController::class, 'setAdminFav'])->whereNumber('id')->middleware('admin');
+    // Product command center, phase 2: potential vendors (vendor or supplier lead) + stock requirements. Admin only.
+    Route::middleware('admin')->group(function () {
+        Route::get('/{id}/sourcing', [\App\Http\Controllers\ProductSourcingController::class, 'show'])->whereNumber('id');
+        Route::get('/{id}/sourcing/candidates', [\App\Http\Controllers\ProductSourcingController::class, 'candidates'])->whereNumber('id');
+        Route::post('/{id}/potential-vendors', [\App\Http\Controllers\ProductSourcingController::class, 'addPotential'])->whereNumber('id');
+        Route::patch('/{id}/potential-vendors/{pid}', [\App\Http\Controllers\ProductSourcingController::class, 'updatePotential'])->whereNumber(['id', 'pid']);
+        Route::delete('/{id}/potential-vendors/{pid}', [\App\Http\Controllers\ProductSourcingController::class, 'removePotential'])->whereNumber(['id', 'pid']);
+        Route::post('/{id}/stock-requirements', [\App\Http\Controllers\ProductSourcingController::class, 'addRequirement'])->whereNumber('id');
+        Route::patch('/{id}/stock-requirements/{rid}', [\App\Http\Controllers\ProductSourcingController::class, 'updateRequirement'])->whereNumber(['id', 'rid']);
+        Route::delete('/{id}/stock-requirements/{rid}', [\App\Http\Controllers\ProductSourcingController::class, 'removeRequirement'])->whereNumber(['id', 'rid']);
+    });
     // Change vendor (admin product page): also updates the auto SKU and open carts, logged.
     Route::get('/{id}/vendor-change/preview', [\App\Http\Controllers\ProductVendorChangeController::class, 'preview'])->whereNumber('id')->middleware('admin');
     Route::post('/{id}/vendor-change', [\App\Http\Controllers\ProductVendorChangeController::class, 'change'])->whereNumber('id')->middleware('admin');

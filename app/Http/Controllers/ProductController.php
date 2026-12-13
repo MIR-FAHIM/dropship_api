@@ -9,7 +9,9 @@ use App\Models\ProductImage;
 use App\Models\ProductCreateErrorLog;
 use App\Models\PriceUpdateLog;
 use App\Models\ResellerProductPage;
+use App\Models\User;
 use App\Service\ApiTokenService;
+use App\Service\ProductReadinessService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
@@ -484,6 +486,16 @@ class ProductController extends Controller
                 $query->where('approved', (int) $request->is_active);
             }
 
+            // Product command center (admin list): focus products only / focus products first,
+            // and the content checklist's pending count per product.
+            if ($request->boolean('admin_fav')) {
+                $query->where('admin_fav', true);
+            }
+            $adminView = $request->boolean('admin_view');
+            if ($adminView) {
+                ProductReadinessService::withChecklistCounts($query);
+            }
+
             if ($request->filled('search')) {
                 $search = trim($request->search);
                 // split into tokens so multi-word searches behave well
@@ -509,7 +521,21 @@ class ProductController extends Controller
             }
 
             $perPage = (int) $request->get('per_page', 24);
+            if ($adminView) {
+                $query->orderByDesc('admin_fav')->orderByDesc('admin_fav_at');
+            }
             $products = $query->latest()->paginate($perPage);
+
+            if ($adminView) {
+                $products->getCollection()->transform(function (Product $p) {
+                    $c = ProductReadinessService::checklist($p);
+                    $p->setAttribute('content_pending', $c['pending']);
+                    $p->setAttribute('content_total', $c['total']);
+                    $p->setAttribute('content_missing', array_values(array_map(fn ($i) => $i['key'], array_filter($c['items'], fn ($i) => !$i['done']))));
+
+                    return $p->makeHidden(['rc_images', 'rc_facebook', 'rc_qas', 'rc_winning']);
+                });
+            }
 
             return $this->success('Products fetched successfully', $products, 200,);
         } catch (\Throwable $e) {
@@ -1126,6 +1152,53 @@ class ProductController extends Controller
      * rating: 5, 4, 3, 2, 1 (1 = low-budget product), or 0 to go back to automatic
      * (average of reviews, otherwise 4 stars).
      */
+    /** GET /products/{id}/focus (admin) — focus pin + content checklist for the product details page. */
+    public function focusStatus($id)
+    {
+        $product = ProductReadinessService::withChecklistCounts(Product::query())->find($id);
+        if (!$product) {
+            return $this->failed('Product not found', null, 404);
+        }
+
+        return $this->success('Product focus status', $this->focusPayload($product));
+    }
+
+    /** PATCH /products/{id}/admin-fav (admin) {admin_fav: bool} — pin / unpin as a focus product. */
+    public function setAdminFav(Request $request, $id)
+    {
+        $product = Product::find($id);
+        if (!$product) {
+            return $this->failed('Product not found', null, 404);
+        }
+        $validated = $request->validate(['admin_fav' => ['required', 'boolean']]);
+        $on = (bool) $validated['admin_fav'];
+        $admin = $request->attributes->get('api_user') ?? $request->user();
+
+        // Not mass-assignable: only this endpoint changes the pin.
+        $product->forceFill([
+            'admin_fav' => $on,
+            'admin_fav_at' => $on ? now() : null,
+            'admin_fav_by' => $on ? $admin?->id : null,
+        ])->saveQuietly(); // no price / Meta side effects from Product::updated
+
+        $product = ProductReadinessService::withChecklistCounts(Product::query())->find($product->id);
+
+        return $this->success($on ? 'Pinned as a focus product' : 'Removed from focus products', $this->focusPayload($product));
+    }
+
+    private function focusPayload(Product $product): array
+    {
+        $by = $product->admin_fav_by ? User::select('id', 'name')->find($product->admin_fav_by) : null;
+
+        return [
+            'id' => $product->id,
+            'admin_fav' => (bool) $product->admin_fav,
+            'admin_fav_at' => $product->admin_fav_at,
+            'admin_fav_by' => $by ? ['id' => $by->id, 'name' => $by->name] : null,
+            'checklist' => ProductReadinessService::checklist($product),
+        ];
+    }
+
     public function setStarRating(Request $request, $id)
     {
         $product = Product::find($id);

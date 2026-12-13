@@ -91,6 +91,11 @@ class Product extends Model
         'frequently_brought_selection_type',
     ];
 
+    protected $casts = [
+        'admin_fav' => 'boolean',      // focus product pinned by an admin (top of the admin list)
+        'admin_fav_at' => 'datetime',
+    ];
+
     protected $attributes = [
         'added_by' => 'admin',
         'variant_product' => 0,
@@ -250,5 +255,11 @@ public function productDiscount()
     public function productAssistantQas()
     {
         return $this->hasMany(ProductAssistantQa::class, 'product_id');
+    }
+
+    /** Marketing angle for marketers (Partner Portal F6); counted in the product content checklist. */
+    public function winningProfile()
+    {
+        return $this->hasOne(ProductWinningProfile::class, 'product_id');
     }
 }
