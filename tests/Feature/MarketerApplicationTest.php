@@ -221,4 +221,24 @@ class MarketerApplicationTest extends TestCase
         $res = $this->apply(['avatar' => $tooBig])->assertStatus(422);
         $this->assertStringContainsString('Marketer photo is too large', $res->json('errors.avatar.0'));
     }
+
+    public function test_active_and_inactive_tabs_and_the_on_off_switch(): void
+    {
+        $on = User::factory()->create(['user_type' => 'marketer', 'banned' => 0, 'name' => 'On']);
+        $off = User::factory()->create(['user_type' => 'marketer', 'banned' => 1, 'name' => 'Off']);
+        $this->apply(); // a pending applicant (banned until approved): neither active nor inactive
+
+        $active = $this->getJson('/api/admin/marketers?status=active', $this->h($this->admin))->assertOk()->json('data');
+        $this->assertSame(['On'], array_column($active['data'], 'name'));
+        $this->assertSame(1, $active['active_count']);
+        $this->assertSame(1, $active['inactive_count']);
+        $this->assertSame(['Off'], array_column($this->getJson('/api/admin/marketers?status=inactive', $this->h($this->admin))->json('data.data'), 'name'));
+
+        // switch off / on; the older {banned} body works too
+        $this->patchJson("/api/admin/marketers/{$on->id}/suspension", ['suspended' => true], $this->h($this->admin))->assertOk()->assertJsonPath('data.suspended', true);
+        $this->patchJson("/api/admin/marketers/{$off->id}/suspension", ['banned' => 0], $this->h($this->admin))->assertOk()->assertJsonPath('data.suspended', false);
+        $d = $this->getJson('/api/admin/marketers?status=inactive', $this->h($this->admin))->json('data');
+        $this->assertSame(['On'], array_column($d['data'], 'name'));
+        $this->assertSame(1, $d['active_count']);
+    }
 }

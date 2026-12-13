@@ -43,12 +43,16 @@ class MarketerController extends Controller
     public function index(Request $request): JsonResponse
     {
         // F8: ?status=pending|approved|rejected; each row carries its application profile and level.
+        // ?status=active|inactive: approved marketers whose account is on / switched off (users.banned).
         $status = (string) $request->input('status', 'all');
         $q = User::where('user_type', 'marketer')
             ->select(['id', 'name', 'business_name', 'email', 'phone', 'banned', 'marketer_commission_rate', 'created_at'])
             ->with('marketerProfile');
-        if ($status === 'approved') {
-            $q->where(fn ($w) => $w->doesntHave('marketerProfile')->orWhereHas('marketerProfile', fn ($p) => $p->where('application_status', 'approved')));
+        if (in_array($status, ['approved', 'active', 'inactive'], true)) {
+            $this->approvedOnly($q);
+            if ($status !== 'approved') {
+                $q->where('banned', $status === 'inactive' ? 1 : 0);
+            }
         } elseif (in_array($status, ['pending', 'rejected'], true)) {
             $q->whereHas('marketerProfile', fn ($p) => $p->where('application_status', $status));
         }
@@ -56,13 +60,28 @@ class MarketerController extends Controller
         $commissions = app(\App\Service\MarketerCommissionService::class);
         $page->getCollection()->each(fn (User $u) => $u->setAttribute('commission_rate', $commissions->rateFor($u)));
 
+        $approved = $this->approvedOnly(User::where('user_type', 'marketer'));
+
         return $this->success('Marketers fetched', $page->toArray() + [
             'pending_count' => \App\Models\MarketerProfile::where('application_status', 'pending')->count(),
+            'active_count' => (clone $approved)->where('banned', 0)->count(),
+            'inactive_count' => (clone $approved)->where('banned', 1)->count(),
         ]);
+    }
+
+    /** Marketers whose application is approved (or who were created before applications existed). */
+    private function approvedOnly($query)
+    {
+        return $query->where(fn ($w) => $w->doesntHave('marketerProfile')
+            ->orWhereHas('marketerProfile', fn ($p) => $p->where('application_status', 'approved')));
     }
 
     public function setSuspended(Request $request, int $id): JsonResponse
     {
+        // Older clients sent {banned: 0|1}; accept it as the same thing.
+        if (!$request->has('suspended') && $request->has('banned')) {
+            $request->merge(['suspended' => $request->input('banned')]);
+        }
         $data = $request->validate(['suspended' => ['required', 'boolean']]);
         $marketer = User::where('user_type', 'marketer')->findOrFail($id);
         // F8: an application must be approved (not just un-suspended) to open the account.
