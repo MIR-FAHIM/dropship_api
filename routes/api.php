@@ -137,6 +137,9 @@ Route::prefix('admin/whatsapp')->middleware('admin')->group(function () {
     Route::patch('/conversations/{id}', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'update'])->whereNumber('id');
     Route::post('/conversations/{id}/messages', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'send'])->whereNumber('id')->middleware('throttle:60,1');
     Route::post('/conversations/{id}/notes', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'addNote'])->whereNumber('id');
+    // Link a chat to a ResellerBrain account by hand (or unlink a wrong automatic match)
+    Route::get('/users/search', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'searchUsers']);
+    Route::put('/conversations/{id}/user', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'linkUser'])->whereNumber('id');
     Route::get('/messages/{id}/media', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'media'])->whereNumber('id');
 });
 Route::prefix('admin/freelance')->middleware('admin')->group(function () {

@@ -142,7 +142,8 @@ class WhatsAppCrmService
         if ($name && $conv->profile_name !== $name) {
             $changes['profile_name'] = mb_substr($name, 0, 255);
         }
-        if (!$conv->user_id && ($user = $this->matchUser($phone))) {
+        // An admin's manual link / unlink (user_link_locked) is never overwritten by the phone match.
+        if (!$conv->user_id && !$conv->user_link_locked && ($user = $this->matchUser($phone))) {
             $changes['user_id'] = $user->id;
             $changes['contact_type'] = self::contactType($user);
         }

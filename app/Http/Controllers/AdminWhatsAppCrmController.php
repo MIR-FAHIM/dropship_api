@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\MarketerProfile;
 use App\Models\Order;
+use App\Models\User;
 use App\Models\WaConversation;
 use App\Models\WaConversationNote;
 use App\Models\WaMessage;
@@ -214,6 +215,82 @@ class AdminWhatsAppCrmController extends Controller
         $conv->update($data);
 
         return $this->ok($conv->fresh('user:id,name,user_type,phone,email'), 'Updated');
+    }
+
+    /** GET /admin/whatsapp/users/search?q= — accounts to link a chat to (name, phone, email or ID). */
+    public function searchUsers(Request $request)
+    {
+        $q = trim((string) $request->query('q', ''));
+        if (mb_strlen($q) < 2 && !ctype_digit($q)) {
+            return $this->ok([]);
+        }
+        $digits = preg_replace('/\D/', '', $q);
+        $suffix = strlen($digits) >= 6 ? substr($digits, -10) : null;
+
+        $users = User::query()
+            ->where(function ($w) use ($q, $suffix) {
+                $w->where('name', 'like', "%{$q}%")->orWhere('email', 'like', "%{$q}%");
+                if ($suffix) {
+                    $w->orWhere('phone', 'like', "%{$suffix}%");
+                }
+                if (ctype_digit($q)) {
+                    $w->orWhere('id', (int) $q);
+                }
+            })
+            ->orderByRaw("CASE WHEN user_type IN ('dropshipper','marketer','vendor') THEN 0 ELSE 1 END")
+            ->orderByDesc('id')
+            ->limit(15)
+            ->get(['id', 'name', 'phone', 'email', 'user_type', 'banned']);
+
+        return $this->ok($users->map(fn (User $u) => [
+            'id' => $u->id, 'name' => $u->name, 'phone' => $u->phone, 'email' => $u->email,
+            'user_type' => $u->user_type, 'banned' => (int) $u->banned === 1,
+        ])->values());
+    }
+
+    /**
+     * PUT /admin/whatsapp/conversations/{id}/user {user_id: int|null}
+     * Link the chat to an account by hand, or unlink a wrong match (null). Locked so the automatic
+     * phone match does not change it again; {user_id: null, auto: true} hands it back to the automatic match.
+     */
+    public function linkUser(Request $request, $id)
+    {
+        $conv = WaConversation::find($id);
+        if (!$conv) {
+            return $this->fail('Conversation not found', 404);
+        }
+        $data = $request->validate([
+            'user_id' => ['present', 'nullable', 'integer'],
+            'auto' => ['sometimes', 'boolean'],
+        ]);
+        $admin = $request->attributes->get('api_user') ?? $request->user();
+
+        if ($data['user_id']) {
+            $user = User::find($data['user_id']);
+            if (!$user) {
+                return $this->fail('Account not found', 422);
+            }
+            $conv->forceFill([
+                'user_id' => $user->id, 'contact_type' => WhatsAppCrmService::contactType($user),
+                'user_link_locked' => true, 'user_linked_by' => $admin?->id, 'user_linked_at' => now(),
+            ])->save();
+        } elseif (!empty($data['auto'])) {
+            // Back to automatic: match by phone right now.
+            $match = $this->crm->matchUser($conv->phone);
+            $conv->forceFill([
+                'user_id' => $match?->id, 'contact_type' => $match ? WhatsAppCrmService::contactType($match) : 'unknown',
+                'user_link_locked' => false, 'user_linked_by' => null, 'user_linked_at' => null,
+            ])->save();
+        } else {
+            $conv->forceFill([
+                'user_id' => null, 'contact_type' => 'unknown',
+                'user_link_locked' => true, 'user_linked_by' => $admin?->id, 'user_linked_at' => now(),
+            ])->save();
+        }
+
+        $conv = $conv->fresh('user:id,name,user_type,phone,email,created_at,banned');
+
+        return $this->ok(['conversation' => $conv, 'contact' => $this->contactCard($conv)], $conv->user_id ? 'Chat linked to account' : 'Chat unlinked');
     }
 
     public function addNote(Request $request, $id)

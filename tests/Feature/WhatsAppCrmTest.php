@@ -249,4 +249,41 @@ class WhatsAppCrmTest extends TestCase
         $this->getJson("/api/admin/whatsapp/conversations/{$conv->id}", $this->auth($this->admin))
             ->assertJsonPath('data.notes.0.body', 'Asked about payout; told Thursday');
     }
+
+    public function test_admin_links_and_unlinks_a_chat_and_auto_match_respects_it(): void
+    {
+        // Writes from a second SIM: no automatic match.
+        $this->inbound('8801999999999', 'wamid.L1', 'Ami Rahim, onno number theke');
+        $conv = WaConversation::firstOrFail();
+        $this->assertNull($conv->user_id);
+
+        // Search by name, phone tail or ID; non-admins cannot.
+        $found = $this->getJson('/api/admin/whatsapp/users/search?q=711111', $this->auth($this->admin))->assertOk()->json('data');
+        $this->assertSame($this->reseller->id, $found[0]['id']);
+        $this->assertSame($this->reseller->id, $this->getJson('/api/admin/whatsapp/users/search?q=' . $this->reseller->id, $this->auth($this->admin))->json('data.0.id'));
+        $this->getJson('/api/admin/whatsapp/users/search?q=Dropshipper', $this->auth($this->reseller))->assertStatus(403);
+        $this->putJson("/api/admin/whatsapp/conversations/{$conv->id}/user", ['user_id' => $this->reseller->id], $this->auth($this->reseller))->assertStatus(403);
+
+        // Link by hand → contact card + type.
+        $d = $this->putJson("/api/admin/whatsapp/conversations/{$conv->id}/user", ['user_id' => $this->reseller->id], $this->auth($this->admin))->assertOk()->json('data');
+        $this->assertSame($this->reseller->id, $d['contact']['user_id']);
+        $this->assertSame('reseller', $d['conversation']['contact_type']);
+        $this->assertTrue($d['conversation']['user_link_locked']);
+        $this->putJson("/api/admin/whatsapp/conversations/{$conv->id}/user", ['user_id' => 999999], $this->auth($this->admin))->assertStatus(422);
+
+        // A wrong automatic match: unlink stays unlinked even when the number matches on the next message.
+        $this->inbound('8801711111111', 'wamid.L2', 'Hi');
+        $auto = WaConversation::where('phone', '8801711111111')->firstOrFail();
+        $this->assertSame($this->reseller->id, $auto->user_id);
+        $this->putJson("/api/admin/whatsapp/conversations/{$auto->id}/user", ['user_id' => null], $this->auth($this->admin))->assertOk()
+            ->assertJsonPath('data.contact', null);
+        $this->inbound('8801711111111', 'wamid.L3', 'Abar');
+        $this->assertNull($auto->fresh()->user_id);
+        $this->assertSame('unknown', $auto->fresh()->contact_type);
+
+        // Back to automatic matches by phone again.
+        $this->putJson("/api/admin/whatsapp/conversations/{$auto->id}/user", ['user_id' => null, 'auto' => true], $this->auth($this->admin))->assertOk()
+            ->assertJsonPath('data.conversation.user_id', $this->reseller->id)
+            ->assertJsonPath('data.conversation.user_link_locked', false);
+    }
 }

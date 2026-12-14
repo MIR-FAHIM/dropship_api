@@ -19,6 +19,8 @@ class WaConversation extends Model
     ];
 
     protected $casts = [
+        'user_link_locked' => 'boolean',
+        'user_linked_at' => 'datetime',
         'unread_count' => 'integer',
         'last_message_at' => 'datetime',
         'last_inbound_at' => 'datetime',
