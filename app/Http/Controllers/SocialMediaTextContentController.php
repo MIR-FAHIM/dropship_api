@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\SocialMediaTextContent;
 use App\Models\Product;
+use App\Service\ProductEditAccess;
 use Illuminate\Http\Request;
 
 class SocialMediaTextContentController extends Controller
@@ -24,6 +25,17 @@ class SocialMediaTextContentController extends Controller
             'message' => $message,
             'errors' => $errors,
         ], $code);
+    }
+
+    /** Admins edit every product's content; a vendor only their own products (ProductEditAccess). */
+    private function denyUnlessCanEdit(Request $request, $productId)
+    {
+        $user = $request->attributes->get('api_user') ?? $request->user();
+        if (ProductEditAccess::canEdit($user, $productId)) {
+            return null;
+        }
+
+        return $this->failed($productId ? 'You can only change content of your own products' : 'Only admins can add content without a product', null, 403);
     }
 
     /**
@@ -99,6 +111,10 @@ class SocialMediaTextContentController extends Controller
                 'is_active' => ['sometimes', 'boolean'],
             ]);
 
+            if ($deny = $this->denyUnlessCanEdit($request, $validated['product_id'] ?? null)) {
+                return $deny;
+            }
+
             $content = SocialMediaTextContent::create($validated);
 
             return $this->success('Social media text content created successfully', $content, 201);
@@ -140,6 +156,10 @@ class SocialMediaTextContentController extends Controller
                 return $this->failed('Social media text content not found', null, 404);
             }
 
+            if ($deny = $this->denyUnlessCanEdit($request, $content->product_id)) {
+                return $deny;
+            }
+
             $validated = $request->validate([
                 'product_id' => ['nullable', 'integer', 'exists:products,id'],
                 'title' => ['nullable', 'string', 'max:255'],
@@ -148,6 +168,11 @@ class SocialMediaTextContentController extends Controller
                 'css_styles' => ['nullable', 'string'],
                 'is_active' => ['sometimes', 'boolean'],
             ]);
+
+            if (array_key_exists('product_id', $validated) && (int) $validated['product_id'] !== (int) $content->product_id
+                && ($deny = $this->denyUnlessCanEdit($request, $validated['product_id']))) {
+                return $deny;
+            }
 
             $content->update($validated);
 
@@ -162,13 +187,17 @@ class SocialMediaTextContentController extends Controller
     /**
      * PATCH /social-media-text-contents/toggle-active/{id}
      */
-    public function toggleActive($id)
+    public function toggleActive(Request $request, $id)
     {
         try {
             $content = SocialMediaTextContent::find($id);
 
             if (!$content) {
                 return $this->failed('Social media text content not found', null, 404);
+            }
+
+            if ($deny = $this->denyUnlessCanEdit($request, $content->product_id)) {
+                return $deny;
             }
 
             $content->update(['is_active' => !$content->is_active]);
@@ -183,13 +212,17 @@ class SocialMediaTextContentController extends Controller
      * DELETE /social-media-text-contents/delete/{id}
      * DELETE /social-media-text-contents/remove/{id}
      */
-    public function delete($id)
+    public function delete(Request $request, $id)
     {
         try {
             $content = SocialMediaTextContent::find($id);
 
             if (!$content) {
                 return $this->failed('Social media text content not found', null, 404);
+            }
+
+            if ($deny = $this->denyUnlessCanEdit($request, $content->product_id)) {
+                return $deny;
             }
 
             $content->delete();

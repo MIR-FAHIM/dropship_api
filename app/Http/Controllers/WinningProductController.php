@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Product;
 use App\Models\ProductWinningProfile as Profile;
+use App\Service\ProductEditAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -40,6 +41,36 @@ class WinningProductController extends Controller
 
     /** POST /admin/products/{id}/winning (multipart) — create or update, and mark as winning. */
     public function adminSave(Request $request, int $id): JsonResponse
+    {
+        return $this->saveProfile($request, $id, true);
+    }
+
+    /* ======================= Vendor (own products) ======================= */
+
+    /** GET /vendor/products/{id}/winning */
+    public function vendorShow(Request $request, int $id): JsonResponse
+    {
+        if (!ProductEditAccess::canEdit($request->attributes->get('api_user') ?? $request->user(), $id)) {
+            return response()->json(['status' => 'failed', 'message' => 'You can only open your own products', 'errors' => null], 403);
+        }
+
+        return $this->ok('Winning profile', Profile::where('product_id', $id)->first());
+    }
+
+    /**
+     * POST /vendor/products/{id}/winning (multipart) — a vendor writes the hook / angle / photos for their
+     * own product. Showing it to marketers (is_winning) stays an admin decision: a new profile starts hidden.
+     */
+    public function vendorSave(Request $request, int $id): JsonResponse
+    {
+        if (!ProductEditAccess::canEdit($request->attributes->get('api_user') ?? $request->user(), $id)) {
+            return response()->json(['status' => 'failed', 'message' => 'You can only change your own products', 'errors' => null], 403);
+        }
+
+        return $this->saveProfile($request, $id, ProductEditAccess::isAdmin($request->attributes->get('api_user') ?? $request->user()));
+    }
+
+    private function saveProfile(Request $request, int $id, bool $canPublish): JsonResponse
     {
         if (!Product::whereKey($id)->exists()) {
             return response()->json(['status' => 'failed', 'message' => 'Product not found', 'errors' => null], 404);
@@ -86,7 +117,10 @@ class WinningProductController extends Controller
             'local_caption' => $data['local_caption'] ?? null,
             'original_caption' => $data['original_caption'] ?? null,
             'sort_order' => $data['sort_order'] ?? $profile->sort_order ?? 0,
-            'is_winning' => array_key_exists('is_winning', $data) && $data['is_winning'] !== null ? (bool) $data['is_winning'] : true,
+            // Only admins decide what marketers see; a vendor save keeps the current state (new = hidden).
+            'is_winning' => $canPublish
+                ? (array_key_exists('is_winning', $data) && $data['is_winning'] !== null ? (bool) $data['is_winning'] : true)
+                : (bool) $profile->is_winning,
             'updated_by' => ($request->attributes->get('api_user') ?? $request->user())?->id,
         ]);
         $profile->save();

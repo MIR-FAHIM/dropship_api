@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\ProductAssistantQa;
 use App\Models\Product;
+use App\Service\ProductEditAccess;
 use Illuminate\Http\Request;
 
 class ProductAssistantQaController extends Controller
@@ -24,6 +25,17 @@ class ProductAssistantQaController extends Controller
             'message' => $message,
             'errors' => $errors,
         ], $code);
+    }
+
+    /** Admins edit every product's content; a vendor only their own products (ProductEditAccess). */
+    private function denyUnlessCanEdit(Request $request, $productId)
+    {
+        $user = $request->attributes->get('api_user') ?? $request->user();
+        if (ProductEditAccess::canEdit($user, $productId)) {
+            return null;
+        }
+
+        return $this->failed($productId ? 'You can only change content of your own products' : 'Only admins can add content without a product', null, 403);
     }
 
     /**
@@ -94,6 +106,10 @@ class ProductAssistantQaController extends Controller
                 'is_active' => ['sometimes', 'boolean'],
             ]);
 
+            if ($deny = $this->denyUnlessCanEdit($request, $validated['product_id'] ?? null)) {
+                return $deny;
+            }
+
             $qa = ProductAssistantQa::create($validated);
 
             return $this->success('Product assistant Q&A created successfully', $qa, 201);
@@ -135,6 +151,10 @@ class ProductAssistantQaController extends Controller
                 return $this->failed('Product assistant Q&A not found', null, 404);
             }
 
+            if ($deny = $this->denyUnlessCanEdit($request, $qa->product_id)) {
+                return $deny;
+            }
+
             $validated = $request->validate([
                 'product_id' => ['nullable', 'integer', 'exists:products,id'],
                 'question' => ['nullable', 'string'],
@@ -142,6 +162,11 @@ class ProductAssistantQaController extends Controller
                 'css_styles' => ['nullable', 'string'],
                 'is_active' => ['sometimes', 'boolean'],
             ]);
+
+            if (array_key_exists('product_id', $validated) && (int) $validated['product_id'] !== (int) $qa->product_id
+                && ($deny = $this->denyUnlessCanEdit($request, $validated['product_id']))) {
+                return $deny;
+            }
 
             $qa->update($validated);
 
@@ -156,13 +181,17 @@ class ProductAssistantQaController extends Controller
     /**
      * PATCH /product-assistant-qas/toggle-active/{id}
      */
-    public function toggleActive($id)
+    public function toggleActive(Request $request, $id)
     {
         try {
             $qa = ProductAssistantQa::find($id);
 
             if (!$qa) {
                 return $this->failed('Product assistant Q&A not found', null, 404);
+            }
+
+            if ($deny = $this->denyUnlessCanEdit($request, $qa->product_id)) {
+                return $deny;
             }
 
             $qa->update(['is_active' => !$qa->is_active]);
@@ -177,13 +206,17 @@ class ProductAssistantQaController extends Controller
      * DELETE /product-assistant-qas/delete/{id}
      * DELETE /product-assistant-qas/remove/{id}
      */
-    public function delete($id)
+    public function delete(Request $request, $id)
     {
         try {
             $qa = ProductAssistantQa::find($id);
 
             if (!$qa) {
                 return $this->failed('Product assistant Q&A not found', null, 404);
+            }
+
+            if ($deny = $this->denyUnlessCanEdit($request, $qa->product_id)) {
+                return $deny;
             }
 
             $qa->delete();

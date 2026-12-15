@@ -101,6 +101,9 @@ Route::middleware('admin')->group(function () {
     Route::post('/admin/products/{id}/winning', [\App\Http\Controllers\WinningProductController::class, 'adminSave'])->whereNumber('id');
     Route::delete('/admin/products/{id}/winning', [\App\Http\Controllers\WinningProductController::class, 'adminUnmark'])->whereNumber('id');
 });
+// Vendor panel: winning content for the vendor's own products (owner check in the controller)
+Route::get('/vendor/products/{id}/winning', [\App\Http\Controllers\WinningProductController::class, 'vendorShow'])->whereNumber('id');
+Route::post('/vendor/products/{id}/winning', [\App\Http\Controllers\WinningProductController::class, 'vendorSave'])->whereNumber('id');
 
 // Partner Portal F4: sourcing team answers marketers' product requests (admins + product managers).
 // Admin → Settings → Auto approval: separate switches for marketers, dropshippers and suppliers.
