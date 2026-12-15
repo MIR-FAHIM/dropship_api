@@ -61,6 +61,46 @@ class ProductReadinessService
         return ['items' => $items, 'pending' => count($items) - $done, 'done' => $done, 'total' => count($items)];
     }
 
+    /** Checklist items a vendor can fix themselves (pricing is set by admin). */
+    public const VENDOR_KEYS = ['photos', 'video', 'description', 'facebook_content', 'product_qa', 'winning_profile'];
+
+    /** checklist() limited to VENDOR_KEYS: pending count + which items are still missing. */
+    public static function vendorChecklist(Product $p): array
+    {
+        $items = array_values(array_filter(self::checklist($p)['items'], fn ($i) => in_array($i['key'], self::VENDOR_KEYS, true)));
+        $missing = array_values(array_filter($items, fn ($i) => !$i['done']));
+
+        return ['items' => $items, 'pending' => count($missing), 'total' => count($items), 'missing' => array_column($missing, 'key')];
+    }
+
+    /**
+     * One vendor's whole catalogue: how many products still need content, and how many lack each item.
+     * @return array{products: int, products_pending: int, items_pending: int, by_item: array<string, int>}
+     */
+    public static function vendorSummary(int $vendorId): array
+    {
+        $byItem = array_fill_keys(self::VENDOR_KEYS, 0);
+        $products = 0;
+        $productsPending = 0;
+        $itemsPending = 0;
+        self::withChecklistCounts(Product::where('vendor_id', $vendorId)->select(['id', 'photos', 'video_link', 'description', 'admin_price', 'max_resell_price']))
+            ->chunkById(200, function ($chunk) use (&$byItem, &$products, &$productsPending, &$itemsPending) {
+                foreach ($chunk as $p) {
+                    $c = self::vendorChecklist($p);
+                    $products++;
+                    $itemsPending += $c['pending'];
+                    if ($c['pending'] > 0) {
+                        $productsPending++;
+                    }
+                    foreach ($c['missing'] as $key) {
+                        $byItem[$key]++;
+                    }
+                }
+            });
+
+        return ['products' => $products, 'products_pending' => $productsPending, 'items_pending' => $itemsPending, 'by_item' => $byItem];
+    }
+
     /* ------------------------------------------------------------------
      * Phase 4: readiness score 0–100
      *   content 40 (checklist) · stock 20 · supply 10 (vendor + backup) · campaign 30

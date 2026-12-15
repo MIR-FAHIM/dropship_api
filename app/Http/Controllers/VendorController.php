@@ -9,6 +9,7 @@ use App\Models\Vendor;
 use App\Models\User;
 use App\Models\ApiToken;
 use App\Service\ApiTokenService;
+use App\Service\ProductReadinessService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -544,7 +545,7 @@ class VendorController extends Controller
                 return $this->failed('Vendor not found', null, 404);
             }
 
-            $products = Product::with([
+            $query = Product::with([
                 'images.image',
                 'vendor',
                 'primaryImage',
@@ -557,11 +558,24 @@ class VendorController extends Controller
                 'productAttributes.attribute',
                 'productAttributes.value',
                 'productDiscount',
-            ])->where('vendor_id', $vendorId)
-                ->orderBy('id', 'desc')
-                ->paginate(20);
+            ])->where('vendor_id', $vendorId);
+            // Content checklist (photos, video, description, Facebook content, Q&A, winning) per product.
+            ProductReadinessService::withChecklistCounts($query);
+            $products = $query->orderBy('id', 'desc')->paginate(20);
+            $products->getCollection()->transform(function (Product $p) {
+                $c = ProductReadinessService::vendorChecklist($p);
+                $p->setAttribute('content_pending', $c['pending']);
+                $p->setAttribute('content_total', $c['total']);
+                $p->setAttribute('content_missing', $c['missing']);
 
-            return $this->success('Vendor products fetched', $products);
+                return $p->makeHidden(['rc_images', 'rc_facebook', 'rc_qas', 'rc_winning']);
+            });
+
+            // Whole catalogue summary for the "content pending" section (covers every product, not just this page).
+            $data = $products->toArray();
+            $data['content_summary'] = ProductReadinessService::vendorSummary((int) $vendor->id);
+
+            return $this->success('Vendor products fetched', $data);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
