@@ -437,6 +437,12 @@ Route::prefix('products')->group(function () {
     Route::post('/{id}/vendor-change', [\App\Http\Controllers\ProductVendorChangeController::class, 'change'])->whereNumber('id')->middleware('admin');
     Route::get('/{id}/vendor-changes', [\App\Http\Controllers\ProductVendorChangeController::class, 'history'])->whereNumber('id')->middleware('admin');
     Route::delete('/delete/{id}', [ProductController::class, 'deleteProduct']);
+    // Videos (many per product: links or uploaded files, optional variant)
+    Route::get('/{id}/videos', [\App\Http\Controllers\ProductVideoController::class, 'index'])->whereNumber('id');
+    Route::post('/{id}/videos', [\App\Http\Controllers\ProductVideoController::class, 'store'])->whereNumber('id');
+    Route::post('/{id}/videos/reorder', [\App\Http\Controllers\ProductVideoController::class, 'reorder'])->whereNumber('id');
+    Route::patch('/{id}/videos/{videoId}', [\App\Http\Controllers\ProductVideoController::class, 'update'])->whereNumber(['id', 'videoId']);
+    Route::delete('/{id}/videos/{videoId}', [\App\Http\Controllers\ProductVideoController::class, 'destroy'])->whereNumber(['id', 'videoId']);
     // Images
     Route::post('/images/add/{id}', [ProductController::class, 'addProductImage']);
     Route::delete('/images/delete/{imageId}', [ProductController::class, 'deleteProductImage']);

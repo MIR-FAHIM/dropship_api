@@ -179,6 +179,38 @@ class Product extends Model
         return $this->hasMany(ProductAttribute::class, 'product_id');
     }
 
+    /** All videos (links and uploaded files), primary first, then by sort_order. */
+    public function videos()
+    {
+        return $this->hasMany(ProductVideo::class, 'product_id')
+            ->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id');
+    }
+
+    /**
+     * Makes sure exactly one active video is primary (when any exist) and copies its URL
+     * into products.video_link, which older pages and the mobile app still read.
+     */
+    public function syncPrimaryVideo(): void
+    {
+        $videos = $this->videos()->with('upload')->get();
+        $active = $videos->where('status', ProductVideo::STATUS_ACTIVE);
+        $primary = $active->firstWhere('is_primary', true) ?? $active->first();
+
+        foreach ($videos as $video) {
+            $shouldBe = $primary && $video->id === $primary->id;
+            if ((bool) $video->is_primary !== $shouldBe) {
+                $video->is_primary = $shouldBe;
+                $video->saveQuietly();
+            }
+        }
+
+        $link = $primary?->video_url;
+        if ((string) $this->video_link !== (string) $link) {
+            $this->video_link = $link;
+            $this->saveQuietly();
+        }
+    }
+
     public function subCategory()
     {
         return $this->belongsTo(Category::class, 'category_id');

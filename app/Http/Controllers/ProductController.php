@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 use App\Models\Product;
 use App\Models\ProductClicks;
 use App\Models\ProductImage;
+use App\Models\ProductVideo;
 use App\Models\ProductCreateErrorLog;
 use App\Models\PriceUpdateLog;
 use App\Models\ResellerProductPage;
@@ -113,7 +114,7 @@ class ProductController extends Controller
     public function duplicateProductAndCreate($id)
     {
         try {
-            $original = Product::with(['images', 'productAttributes', 'productDiscount'])->find($id);
+            $original = Product::with(['images', 'videos', 'productAttributes', 'productDiscount'])->find($id);
 
             if (!$original) {
                 return $this->failed('Product not found', null, 404);
@@ -138,6 +139,14 @@ class ProductController extends Controller
                     $imageCopy->created_at = now();
                     $imageCopy->updated_at = now();
                     $imageCopy->save();
+                }
+
+                foreach ($original->videos as $video) {
+                    $videoCopy = $video->replicate();
+                    $videoCopy->product_id = $copy->id;
+                    $videoCopy->created_at = now();
+                    $videoCopy->updated_at = now();
+                    $videoCopy->save();
                 }
 
                 foreach ($original->productAttributes as $attribute) {
@@ -195,7 +204,10 @@ class ProductController extends Controller
                 'thumbnail_img' => ['nullable', 'integer', 'exists:uploads,id'],
 
                 'video_provider' => ['nullable', 'string', 'max:100'],
-                'video_link' => ['nullable', 'string', 'max:255'],
+                'video_link' => ['nullable', 'string', 'max:2048'],
+                // More than one video at create time: list of URLs.
+                'video_links' => ['nullable', 'array'],
+                'video_links.*' => ['nullable', 'string', 'max:2048'],
                 'tags' => ['nullable', 'string', 'max:255'],
                 'description' => ['nullable', 'string'],
                 'sku' => ['nullable', 'string'],
@@ -355,6 +367,11 @@ class ProductController extends Controller
                 // Auto-generate SKU: p{id}v{vendor_id}
                 $product->sku = 'p' . $product->id . 'v' . ($product->vendor_id ?? '0');
                 $product->save();
+
+                $this->createVideosFromLinks($product, array_merge(
+                    [$validated['video_link'] ?? null],
+                    $validated['video_links'] ?? []
+                ), $request);
             } catch (\Throwable $e) {
                 $this->logProductCreateError($request, $e, 'error', $productData);
 
@@ -715,6 +732,9 @@ class ProductController extends Controller
         try {
             $product = Product::withAvg('activeReviews as review_avg', 'star_count')->with([
                 'images.image',
+                'videos.upload',
+                'videos.thumbnail',
+                'videos.attributeValue',
                 'vendor.division',
                 'vendor.district',
                 'primaryImage',
@@ -807,7 +827,7 @@ class ProductController extends Controller
                 'thumbnail_img' => ['sometimes', 'nullable', 'integer', 'exists:uploads,id'],
 
                 'video_provider' => ['sometimes', 'nullable', 'string', 'max:100'],
-                'video_link' => ['sometimes', 'nullable', 'string', 'max:255'],
+                'video_link' => ['sometimes', 'nullable', 'string', 'max:2048'],
                 'tags' => ['sometimes', 'nullable', 'string', 'max:255'],
                 'description' => ['sometimes', 'nullable', 'string'],
                 'sku' => ['sometimes', 'nullable', 'string'],
@@ -910,8 +930,16 @@ class ProductController extends Controller
                 $validated['admin_price'] = (float) ceil((float) $validated['admin_price']);
             }
 
+            // video_link is now kept in sync from product_videos; the old single field edits the primary link video.
+            $legacyVideoLink = array_key_exists('video_link', $validated) ? $validated['video_link'] : false;
+            unset($validated['video_link']);
+
             $product->fill($validated);
             $product->save();
+
+            if ($legacyVideoLink !== false) {
+                $this->applyLegacyVideoLink($product, $legacyVideoLink, $request);
+            }
 
             if (array_key_exists('unit_price', $validated)) {
                 $beforePrice = is_null($oldUnitPrice) ? null : (float) $oldUnitPrice;
@@ -961,6 +989,54 @@ class ProductController extends Controller
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
+    }
+
+    /** Adds each non-empty URL as a link video (first one primary if the product has none yet). */
+    private function createVideosFromLinks(Product $product, array $links, Request $request): void
+    {
+        $links = array_values(array_unique(array_filter(array_map(fn ($l) => trim((string) $l), $links))));
+        if (!$links) {
+            return;
+        }
+        $userId = ($request->attributes->get('api_user') ?? $request->user())?->id;
+        $order = (int) ProductVideo::where('product_id', $product->id)->max('sort_order');
+
+        foreach ($links as $url) {
+            ProductVideo::create([
+                'product_id' => $product->id,
+                'type' => ProductVideo::TYPE_LINK,
+                'provider' => ProductVideo::detectProvider($url),
+                'url' => $url,
+                'sort_order' => ++$order,
+                'status' => ProductVideo::STATUS_ACTIVE,
+                'added_by' => $userId,
+            ]);
+        }
+        $product->syncPrimaryVideo();
+    }
+
+    /**
+     * Old clients still send one `video_link`: it replaces the primary link video
+     * (or adds one); an empty value removes the primary link video.
+     */
+    private function applyLegacyVideoLink(Product $product, ?string $link, Request $request): void
+    {
+        $link = trim((string) $link);
+        $primary = $product->videos()->where('is_primary', true)->first();
+
+        if ($link === '') {
+            if ($primary && $primary->type === ProductVideo::TYPE_LINK) {
+                $primary->delete();
+            }
+        } elseif ($primary && $primary->type === ProductVideo::TYPE_LINK) {
+            $primary->update(['url' => $link, 'provider' => ProductVideo::detectProvider($link)]);
+        } elseif (!$product->videos()->where('url', $link)->exists()) {
+            $this->createVideosFromLinks($product, [$link], $request);
+            ProductVideo::where('product_id', $product->id)->update(['is_primary' => false]);
+            ProductVideo::where('product_id', $product->id)->where('url', $link)->update(['is_primary' => true]);
+        }
+
+        $product->syncPrimaryVideo();
     }
 
     /**

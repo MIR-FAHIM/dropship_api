@@ -24,6 +24,7 @@ class ProductReadinessService
     {
         return $query->withCount([
             'images as rc_images',
+            'videos as rc_videos' => fn ($q) => $q->where('status', 'active'),
             'socialMediaTextContents as rc_facebook' => fn ($q) => $q->where('platform', 'facebook')->where('is_active', true),
             'productAssistantQas as rc_qas' => fn ($q) => $q->where('is_active', true),
             'winningProfile as rc_winning' => fn ($q) => $q->whereNotNull('hook')->where('hook', '!=', '')
@@ -41,6 +42,7 @@ class ProductReadinessService
             // Older products keep photo ids in the comma-separated `photos` column.
             $photos = count(array_filter(explode(',', (string) $p->photos)));
         }
+        $videos = (int) ($p->rc_videos ?? $p->videos()->where('status', 'active')->count());
         $facebook = (int) ($p->rc_facebook ?? $p->socialMediaTextContents()->where('platform', 'facebook')->where('is_active', true)->count());
         $qas = (int) ($p->rc_qas ?? $p->productAssistantQas()->where('is_active', true)->count());
         $winning = (int) ($p->rc_winning ?? $p->winningProfile()->whereNotNull('hook')->where('hook', '!=', '')
@@ -49,7 +51,7 @@ class ProductReadinessService
 
         $items = [
             ['key' => 'photos', 'done' => $photos >= self::MIN_PHOTOS, 'have' => $photos, 'need' => self::MIN_PHOTOS],
-            ['key' => 'video', 'done' => trim((string) $p->video_link) !== '', 'have' => null, 'need' => null],
+            ['key' => 'video', 'done' => $videos > 0 || trim((string) $p->video_link) !== '', 'have' => $videos, 'need' => 1],
             ['key' => 'description', 'done' => $descLength >= self::MIN_DESCRIPTION, 'have' => $descLength, 'need' => self::MIN_DESCRIPTION],
             ['key' => 'facebook_content', 'done' => $facebook > 0, 'have' => $facebook, 'need' => 1],
             ['key' => 'product_qa', 'done' => $qas >= self::MIN_QAS, 'have' => $qas, 'need' => self::MIN_QAS],
