@@ -144,6 +144,15 @@ Route::prefix('admin/whatsapp')->middleware('admin')->group(function () {
     Route::get('/users/search', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'searchUsers']);
     Route::put('/conversations/{id}/user', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'linkUser'])->whereNumber('id');
     Route::get('/messages/{id}/media', [\App\Http\Controllers\AdminWhatsAppCrmController::class, 'media'])->whereNumber('id');
+    // Message templates with placeholders ({name}, {business_name} ...) for leads, dropshippers and others
+    Route::get('/templates', [\App\Http\Controllers\AdminWaTemplateController::class, 'index']);
+    Route::post('/templates', [\App\Http\Controllers\AdminWaTemplateController::class, 'store']);
+    Route::get('/templates/variables', [\App\Http\Controllers\AdminWaTemplateController::class, 'variables']);
+    Route::post('/templates/render', [\App\Http\Controllers\AdminWaTemplateController::class, 'render']);
+    Route::post('/templates/use', [\App\Http\Controllers\AdminWaTemplateController::class, 'recordUse']);
+    Route::get('/templates/sends', [\App\Http\Controllers\AdminWaTemplateController::class, 'sends']);
+    Route::put('/templates/{id}', [\App\Http\Controllers\AdminWaTemplateController::class, 'update'])->whereNumber('id');
+    Route::delete('/templates/{id}', [\App\Http\Controllers\AdminWaTemplateController::class, 'destroy'])->whereNumber('id');
 });
 Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::get('/freelancers', [\App\Http\Controllers\FreelanceController::class, 'adminFreelancers']);
