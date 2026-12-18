@@ -638,6 +638,10 @@ Route::post('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptControll
 
 // "Contact us" clicks (WhatsApp / call / email / form) for the admin activity report. Guests too.
 Route::post('/activity/track', [\App\Http\Controllers\ActivityReportController::class, 'track'])->withoutMiddleware('token')->middleware('throttle:30,1');
+// Dropshipper-panel page visits and button actions, sent in batches (logged-in users)
+Route::post('/activity/events', [\App\Http\Controllers\ActivityEventController::class, 'store'])->middleware('throttle:30,1');
+// Admin: one dropshipper's activity timeline (last 90 days)
+Route::get('/admin/dropshippers/{id}/activity', [\App\Http\Controllers\ActivityEventController::class, 'timeline'])->whereNumber('id')->middleware('admin');
 
 Route::prefix('reports')->group(function () {
     Route::get('/dashboard', [ReportController::class, 'dashboard']);
@@ -647,6 +651,10 @@ Route::prefix('reports')->group(function () {
     // Activity report: what users did today / this week / this month, and who did it
     Route::get('/activity', [\App\Http\Controllers\ActivityReportController::class, 'index'])->middleware('admin');
     Route::get('/activity/{key}/users', [\App\Http\Controllers\ActivityReportController::class, 'people'])->where('key', '[a-z_]+')->middleware('admin');
+    // Dropshipper-panel activity: every action, funnel, top pages, who did what
+    Route::get('/dropshipper-activity', [\App\Http\Controllers\ActivityEventController::class, 'index'])->middleware('admin');
+    Route::get('/dropshipper-activity/pages', [\App\Http\Controllers\ActivityEventController::class, 'pages'])->middleware('admin');
+    Route::get('/dropshipper-activity/{code}/users', [\App\Http\Controllers\ActivityEventController::class, 'people'])->where('code', '[a-z_.]+')->middleware('admin');
     // Who owes whom (CarryBee / vendor / admin / dropshipper) and the admin's final income
     Route::get('/money-board', [\App\Http\Controllers\AdminMoneyBoardController::class, 'index'])->middleware('admin:orders');
 });

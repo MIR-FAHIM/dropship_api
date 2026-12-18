@@ -97,7 +97,51 @@ Artisan::command('leads:sync-inactive', function (\App\Service\NursingService $n
 })->purpose('Add inactive dropshippers to the leads list and move nursing cases on from their orders');
 
 // Needs the server cron: * * * * * php /path/to/artisan schedule:run
+/* ---------------------------------------------------------------- dropshipper activity */
+
+Artisan::command('activity:sync-types', function (\App\Service\ActivityEventService $events) {
+    $this->info('Activity types in sync: ' . $events->syncTypes());
+})->purpose('Copy the trackable dropshipper actions from ActivityEventCatalog into activity_event_types');
+
+Artisan::command('activity:rollup {--day= : Dhaka date (Y-m-d)} {--today : Only today} {--days=2 : How many past days to rebuild}', function (\App\Service\ActivityEventService $events) {
+    if ($this->option('day')) {
+        $events->rollup($this->option('day'));
+        $this->info('Rolled up ' . $this->option('day'));
+
+        return;
+    }
+    if ($this->option('today')) {
+        $events->rollup(now('Asia/Dhaka')->toDateString());
+        $this->info('Rolled up today');
+
+        return;
+    }
+    $events->syncTypes();
+    // Yesterday and the day before (late batches), then today.
+    for ($i = max(1, (int) $this->option('days')); $i >= 0; $i--) {
+        $day = now('Asia/Dhaka')->subDays($i)->toDateString();
+        $events->rollup($day);
+        $this->line("  {$day} done");
+    }
+})->purpose('Build daily activity summaries from the raw dropshipper events');
+
+Artisan::command('activity:prune', function (\App\Service\ActivityEventService $events) {
+    $r = $events->prune();
+    $this->info('Partitions dropped: ' . (implode(', ', $r['partitions_dropped']) ?: 'none') . "; raw rows deleted: {$r['raw_deleted']}; daily user rows deleted: {$r['daily_user_rows_deleted']}");
+})->purpose('Delete raw activity older than 90 days and per-dropshipper summaries older than 12 months');
+
+Artisan::command('activity:partition', function (\App\Service\ActivityEventService $events) {
+    $added = $events->ensurePartitions(2);
+    $this->info($added ? 'Added partitions: ' . implode(', ', $added) : 'Partitions already in place (or the table is not partitioned).');
+})->purpose('Create monthly partitions for activity_events ahead of time');
+
 Schedule::command('leads:sync-inactive')->dailyAt('08:00')->withoutOverlapping()->onOneServer();
 Schedule::command('facebook:check-pages')->dailyAt('09:00')->withoutOverlapping()->onOneServer();
 Schedule::command('carrybee:catch-up')->everyThirtyMinutes()->withoutOverlapping()->onOneServer();
 Schedule::command('carrybee:reconcile')->dailyAt('04:30')->withoutOverlapping()->onOneServer();
+
+// Dropshipper activity (Dhaka time): nightly summaries, near-live today, monthly cleanup and partitions
+Schedule::command('activity:rollup')->dailyAt('00:20')->timezone('Asia/Dhaka')->withoutOverlapping()->onOneServer();
+Schedule::command('activity:rollup --today')->everyFifteenMinutes()->withoutOverlapping()->onOneServer();
+Schedule::command('activity:prune')->monthlyOn(1, '03:10')->timezone('Asia/Dhaka')->withoutOverlapping()->onOneServer();
+Schedule::command('activity:partition')->monthlyOn(25, '03:30')->timezone('Asia/Dhaka')->withoutOverlapping()->onOneServer();
