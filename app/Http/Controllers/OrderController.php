@@ -1921,6 +1921,8 @@ class OrderController extends Controller
                 'carryBeeDraft', 
                 'settlements.payableUser',
                 'settlements.vendor',
+                // Order money card: shows whether the advance was already returned to the wallet.
+                'advanceRefundTransaction',
             ])->find($id);
 
             if (!$order) {
