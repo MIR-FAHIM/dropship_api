@@ -251,7 +251,8 @@ class CarrybeeReconcileService
             }
 
             $returned = $this->accounting->isCancelledOrReturned($order);
-            $delivery = $lines->where('line_type', CarrybeeInvoiceLine::TYPE_DELIVERY)->sortByDesc('invoiced_date')->first();
+            // The order's own parcel, not an exchange parcel that came later (see mainCarrybeeLine).
+            $delivery = OrderAccountingService::mainCarrybeeLine($lines, $order->consignment_id ?: $order->deliveryInformation?->consignment_id);
 
             if ($delivery && !$returned) {
                 $col = round((float) $delivery->collected, 2);
@@ -346,11 +347,14 @@ class CarrybeeReconcileService
 
             // Platform margins (internal rows) follow CarryBee too.
             if (!$returned) {
+                $extraCost = round((float) ($b['platform']['extra_parcel_cost'] ?? 0), 2);
+                $logistic = round((float) $b['platform']['delivery_margin'] - $extraCost, 2);
                 $settlements->get(OrderSettlement::TYPE_COMPANY_LOGISTIC_EARNING)?->update([
-                    'gross_entitlement' => $b['platform']['delivery_margin'],
-                    'settleable_amount' => $b['platform']['delivery_margin'],
-                    'net_payable_amount' => $b['platform']['delivery_margin'],
-                    'admin_note' => "Platform shipping margin from CarryBee invoice: ৳{$b['customer_shipping_fee']} customer charge - ৳{$b['courier']['delivery_fee']} CarryBee delivery fee",
+                    'gross_entitlement' => $logistic,
+                    'settleable_amount' => $logistic,
+                    'net_payable_amount' => $logistic,
+                    'admin_note' => "Platform shipping margin from CarryBee invoice: ৳{$b['customer_shipping_fee']} customer charge - ৳{$b['courier']['delivery_fee']} CarryBee delivery fee"
+                        . ($extraCost != 0.0 ? " - ৳{$extraCost} exchange parcel / return trip (platform carries)" : ''),
                 ]);
                 $settlements->get(OrderSettlement::TYPE_COMPANY_PRODUCT_COMMISSION)?->update([
                     'gross_entitlement' => $b['platform']['product_commission'],

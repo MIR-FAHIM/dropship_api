@@ -123,10 +123,15 @@ class OrderAccountingService
             /** @var Order $lockedOrder */
             $lockedOrder = Order::lockForUpdate()->find($order->id);
 
-            // Guard against duplicate execution
-            $alreadyProcessed = OrderAccountingLedger::where('order_id', $lockedOrder->id)
+            // Guard against duplicate execution. A reversal (reset / return) undoes the last
+            // run, so delivery may be processed again once it is newer than every run.
+            $lastDeliveryRun = (int) OrderAccountingLedger::where('order_id', $lockedOrder->id)
                 ->where('entry_type', 'delivery_completed')
-                ->exists();
+                ->max('id');
+            $lastReversal = (int) OrderAccountingLedger::where('order_id', $lockedOrder->id)
+                ->where('entry_type', 'reversal')
+                ->max('id');
+            $alreadyProcessed = $lastDeliveryRun > 0 && $lastDeliveryRun > $lastReversal;
 
             if ($alreadyProcessed) {
                 return [
@@ -555,8 +560,14 @@ class OrderAccountingService
     public function processOrderReversal(Order $order, string $reason = 'Status reversal'): void
     {
         DB::transaction(function () use ($order, $reason) {
+            // Only the latest delivery run that has not been reversed yet (a reset and a
+            // second "paid" create a new run; reversing the old rows twice would double it).
+            $lastReversal = (int) OrderAccountingLedger::where('order_id', $order->id)
+                ->where('entry_type', 'reversal')
+                ->max('id');
             $deliveryLedgers = OrderAccountingLedger::where('order_id', $order->id)
                 ->where('entry_type', 'delivery_completed')
+                ->where('id', '>', $lastReversal)
                 ->get();
 
             if ($deliveryLedgers->isEmpty()) {
@@ -1586,6 +1597,29 @@ class OrderAccountingService
     /**
      * Calculate comprehensive financial stake breakdown for an order.
      */
+    /**
+     * The order's own CarryBee parcel among its invoice lines. An exchange adds a second
+     * "delivery" line (E-parcel, usually ৳0 collected) and a return line, so "the newest
+     * delivery line" is wrong: prefer the order's consignment, else the delivery line that
+     * collected the most cash (earliest first on a tie).
+     */
+    public static function mainCarrybeeLine(\Illuminate\Support\Collection $lines, ?string $consignmentId): ?CarrybeeInvoiceLine
+    {
+        $deliveries = $lines->where('line_type', CarrybeeInvoiceLine::TYPE_DELIVERY);
+        if ($consignmentId) {
+            $own = $deliveries->first(fn ($l) => strcasecmp((string) $l->consignment_id, $consignmentId) === 0);
+            if ($own) {
+                return $own;
+            }
+        }
+
+        return $deliveries->sort(function ($a, $b) {
+            $byCash = (float) $b->collected <=> (float) $a->collected;
+
+            return $byCash !== 0 ? $byCash : strcmp((string) $a->invoiced_date, (string) $b->invoiced_date);
+        })->first();
+    }
+
     public function calculateOrderStakeBreakdown(Order $order): array
     {
         $order->loadMissing([
@@ -1654,15 +1688,23 @@ class OrderAccountingService
         // Once synced, CarryBee's final invoice line is the truth for cash and fees
         // (booking quotes and webhook estimates above can be wrong). See CarrybeeReconcileService.
         $cbLines = CarrybeeInvoiceLine::where('order_id', $order->id)->orderByDesc('invoiced_date')->get();
-        $cbDelivery = $cbLines->firstWhere('line_type', CarrybeeInvoiceLine::TYPE_DELIVERY);
+        $cbDelivery = self::mainCarrybeeLine($cbLines, $consignmentId);
+        // Exchange parcels and their return trip: CarryBee bills them on top of the original
+        // delivery. The platform carries that extra cost (any cash they collected offsets it).
+        $extraLines = $cbDelivery ? $cbLines->reject(fn ($l) => $l->is($cbDelivery)) : collect();
+        $extraParcelFee = 0.00;
+        $extraParcelCollected = 0.00;
         if ($cbDelivery && !$cancelledOrReturned) {
             $courierCollectable = round((float) $cbDelivery->collected, 2);
             $courierDeliveryFee = round((float) $cbDelivery->delivery_fee, 2);
             $courierCodFee = round((float) $cbDelivery->cod_fee, 2);
+            $extraParcelFee = round((float) $extraLines->sum(fn ($l) => (float) $l->total_fee ?: (float) $l->delivery_fee + (float) $l->cod_fee), 2);
+            $extraParcelCollected = round((float) $extraLines->sum('collected'), 2);
         }
+        $extraParcelCost = round($extraParcelFee - $extraParcelCollected, 2);
 
-        $totalCourierCost = round($courierDeliveryFee + $courierCodFee, 2);
-        $courierNetToSupplier = round($courierCollectable - $totalCourierCost, 2);
+        $totalCourierCost = round($courierDeliveryFee + $courierCodFee + $extraParcelFee, 2);
+        $courierNetToSupplier = round($courierCollectable + $extraParcelCollected - $totalCourierCost, 2);
         if ($cancelledOrReturned) {
             $courierNetToSupplier = 0.00;
         }
@@ -1742,7 +1784,7 @@ class OrderAccountingService
         // Platform Net Profit calculation:
         $platformProductCommission = round($adminBasePrice - $supplierVendorPrice, 2);
         $platformDeliveryMargin = round($customerShippingCharge - $courierDeliveryFee, 2);
-        $platformNetProfit = round($platformProductCommission + $platformDeliveryMargin, 2);
+        $platformNetProfit = round($platformProductCommission + $platformDeliveryMargin - $extraParcelCost, 2);
         if ($cancelledOrReturned) {
             $supplierOwesPlatform = 0.00;
             $platformOwesSupplier = 0.00;
@@ -1797,6 +1839,9 @@ class OrderAccountingService
                 'delivery_fee' => round((float) $courierDeliveryFee, 2),
                 'cod_fee' => round((float) $courierCodFee, 2),
                 'total_courier_fee' => round((float) $totalCourierCost, 2),
+                // Exchange parcel / return trip charges beyond the original delivery (platform carries them).
+                'extra_parcel_fee' => $extraParcelFee,
+                'extra_parcel_collected' => $extraParcelCollected,
                 'fee_settlement_status' => 'settled_at_source',
                 'fee_settlement_note' => 'Delivery fee and COD fee automatically deducted and settled at source by delivery company prior to disbursement',
                 'net_received_by_supplier' => round((float) $courierNetToSupplier, 2),
@@ -1827,6 +1872,7 @@ class OrderAccountingService
             'platform' => [
                 'product_commission' => round((float) $platformProductCommission, 2),
                 'delivery_margin' => round((float) $platformDeliveryMargin, 2),
+                'extra_parcel_cost' => $extraParcelCost,
                 'net_profit' => round((float) $platformNetProfit, 2),
             ],
             'advance' => [
@@ -1845,6 +1891,7 @@ class OrderAccountingService
             'items' => $itemsData,
             'carrybee' => [
                 'reconciled' => $cbLines->isNotEmpty(),
+                'main_consignment_id' => $cbDelivery?->consignment_id,
                 'reconciled_at' => $order->carrybee_reconciled_at?->toIso8601String(),
                 'invoice_id' => $cbDelivery?->invoice_id ?? $cbLines->first()?->invoice_id,
                 'lines' => $cbLines->map(fn ($l) => $l->only(['invoice_id', 'invoiced_date', 'consignment_id', 'line_type', 'collected', 'delivery_fee', 'cod_fee', 'total_fee', 'delivery_status']))->values()->all(),

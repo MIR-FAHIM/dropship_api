@@ -57,13 +57,28 @@ class MarketerCommissionService
         }
 
         $existing = MarketerCommission::where('order_id', $order->id)->where('type', MarketerCommission::TYPE_COMMISSION)->first();
-        if ($existing) {
-            return $existing; // delivery accounting runs once; never earn twice
-        }
-
         $markup = round($productMarkup, 2);
         $margin = round($deliveryMargin, 2);
         $base = round($markup + $margin, 2);
+
+        if ($existing) {
+            // Delivered again after a reset/return reversed it (and it never went on a payout).
+            if ($existing->status === MarketerCommission::STATUS_REVERSED && !$existing->payout_invoice_id) {
+                $existing->update([
+                    'product_markup' => $markup,
+                    'delivery_margin' => $margin,
+                    'base_amount' => $base,
+                    'amount' => round(max(0, $base) * (float) $existing->rate / 100, 2),
+                    'status' => MarketerCommission::STATUS_EARNED,
+                    'reversed_at' => null,
+                    'earned_at' => now(),
+                    'note' => trim($existing->note . ' · Earned again: delivered after reversal'),
+                ]);
+            }
+
+            return $existing; // never earn twice
+        }
+
         $rate = $this->rateFor($marketer);
         $amount = round(max(0, $base) * $rate / 100, 2);
 

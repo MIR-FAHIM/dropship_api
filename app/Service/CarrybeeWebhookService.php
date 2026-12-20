@@ -213,6 +213,17 @@ class CarrybeeWebhookService
             }
         } elseif ($event === 'order.pickup-cancelled' && $this->transitions->rank((int) $order->status) > 3) {
             $notes[] = 'Pickup cancelled after pickup; status kept';
+        } elseif (in_array((int) $mappedStatusId, [8, 12], true) && $this->isExchangeReturnLeg($order)) {
+            // After an exchange the old item travels back to the supplier, but the customer kept
+            // the new one and paid: the order stays delivered and no money is reversed.
+            $notes[] = 'Exchange: old item returning to supplier; order stays delivered';
+            OrderStatusHistory::create([
+                'order_id' => $order->id,
+                'status_id' => (int) $order->status,
+                'note' => 'Exchange return trip (order stays delivered): ' . $this->buildHistoryNote($payload),
+                'changed_by' => null,
+                'source' => $source,
+            ]);
         } elseif ($mappedStatusId !== null) {
             $notes[] = $this->applyStatusTransition($order, (int) $mappedStatusId, $payload, $source);
         }
@@ -414,6 +425,16 @@ class CarrybeeWebhookService
         $assigned->review_reason = mb_substr($reason, 0, 255);
     }
 
+    /** Delivered (or CarryBee-paid) order that CarryBee already reported an exchange for. */
+    private function isExchangeReturnLeg(Order $order): bool
+    {
+        if (!in_array((int) $order->status, [6, 9, 10], true) && !$order->carrybee_paid_at) {
+            return false;
+        }
+
+        return CarrybeeWebhookEvent::where('order_id', $order->id)->where('event', 'order.exchange')->exists();
+    }
+
     private function applyStatusTransition(Order $order, int $targetStatusId, array $payload, string $source): string
     {
         $currentStatusId = (int) $order->status;
@@ -575,6 +596,12 @@ class CarrybeeWebhookService
             'confirmed' => true,
             'payout_status' => 'received',
         ], $courierFeeData));
+
+        // CarryBee's invoices already synced (e.g. paid again after a reset): line the new
+        // settlements up with them straight away, extra exchange parcels included.
+        if (\App\Models\CarrybeeInvoiceLine::where('order_id', $order->id)->exists()) {
+            app(CarrybeeReconcileService::class)->reconcileOrder($order);
+        }
 
         $this->orderAccountingService->checkAndMarkOrderCompleted($order);
 
