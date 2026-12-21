@@ -80,7 +80,7 @@ class AutoApprovalService
     public function approveAtLogin(User $user): bool
     {
         $role = self::roleOf($user);
-        if (! $user->banned || ! $user->awaiting_approval || ! $role || ! $this->enabled($role)) {
+        if (! $user->banned || ! $user->awaiting_approval || ! $role || ! $this->enabled($role) || $user->account_closed_at) {
             return false;
         }
         if ($role === 'marketer') {

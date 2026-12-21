@@ -410,6 +410,8 @@ class UserController extends Controller
                 ->whereColumn('product_clicks.clicked_by', 'users.id');
 
             $query = User::where('user_type', 'dropshipper')
+                // Closed accounts (Remove dropshipper) are gone from the list; their orders stay.
+                ->when(\Illuminate\Support\Facades\Schema::hasColumn('users', 'account_closed_at'), fn ($q) => $q->whereNull('account_closed_at'))
                 ->withCount('orders as total_order_count')
                 ->addSelect([
                     'ledger_total_credit' => $ledgerSum('credit'),
@@ -768,6 +770,10 @@ class UserController extends Controller
                 'is_banned' => ['nullable', 'boolean'],
             ]);
 
+            if ($user->account_closed_at) {
+                return $this->failed('This account was closed and cannot be edited.', null, 422);
+            }
+
             if (!$isAdmin && (
                 (array_key_exists('role', $validated) && $validated['role'] !== $user->role)
                 || (isset($validated['is_banned']) && (int) $validated['is_banned'] !== $user->banned)
@@ -1000,6 +1006,10 @@ class UserController extends Controller
                 return $this->failed('User not found', null, 404);
             }
 
+            if ($user->account_closed_at && $user->banned) {
+                return $this->failed('This account was closed and cannot be activated again.', null, 422);
+            }
+
             // Toggle banned status using only 'banned' column
             $user->banned = !$user->banned;
             $user->save();
@@ -1080,6 +1090,10 @@ class UserController extends Controller
                 return $this->failed('User not found', null, 404);
             }
 
+            if ($user->account_closed_at) {
+                return $this->failed('This account was closed and cannot be activated again.', null, 422);
+            }
+
             $user->banned = 0;
             $user->save();
 
@@ -1102,6 +1116,11 @@ class UserController extends Controller
 
             if (!$user) {
                 return $this->failed('User not found', null, 404);
+            }
+
+            // Dropshippers have orders and wallet history: use the checked remove flow instead.
+            if ($user->user_type === 'dropshipper') {
+                return $this->failed('Use Admin → Dropshippers → Remove for dropshipper accounts.', null, 422);
             }
 
             $user->delete();

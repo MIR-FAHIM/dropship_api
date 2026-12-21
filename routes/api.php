@@ -369,6 +369,10 @@ Route::prefix('users')->group(function () {
     Route::get('/delivery-men', [UserController::class, 'getDeliveryMan']);
     Route::get('/dropshippers', [UserController::class, 'getDropshipperList']);
     Route::get('/dropshippers/leaderboard', [UserController::class, 'dropshipperLeaderboard'])->middleware('admin:orders');
+    // Remove a dropshipper: full delete without money history, else close the account (keeps orders/money)
+    Route::get('/dropshippers/removals', [\App\Http\Controllers\DropshipperRemovalController::class, 'index'])->middleware('admin:accounts');
+    Route::get('/dropshippers/{id}/removal-check', [\App\Http\Controllers\DropshipperRemovalController::class, 'check'])->whereNumber('id')->middleware('admin:accounts');
+    Route::post('/dropshippers/{id}/remove', [\App\Http\Controllers\DropshipperRemovalController::class, 'remove'])->whereNumber('id')->middleware('admin:accounts');
     Route::post('/login-as-dropshipper', [AuthController::class, 'loginAsDropshipper']);
     Route::get('/details/{id}', [UserController::class, 'getUserDetails']);
     Route::get('/getBalance/{id}', [UserController::class, 'getUserBalance']);
