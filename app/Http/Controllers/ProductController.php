@@ -521,8 +521,13 @@ class ProductController extends Controller
                 $query->where(function ($q) use ($tokens) {
                     foreach ($tokens as $token) {
                         $t = "%" . $token . "%";
-                        $q->where(function ($qq) use ($t) {
+                        // Product code "p{id}v{vendor}" (the auto SKU) also finds the product by id,
+                        // even when its SKU was customised or changed with a vendor switch.
+                        $codeId = preg_match('/^p(\d+)v\d*$/i', $token, $m) ? (int) $m[1] : null;
+                        $q->where(function ($qq) use ($t, $codeId) {
                             $qq->where('name', 'like', $t)
+                                ->orWhere('sku', 'like', $t)
+                                ->when($codeId, fn ($w) => $w->orWhere('id', $codeId))
 
                                 ->orWhere('slug', 'like', $t)
                                 ->orWhereHas('category', function ($qc) use ($t) {
@@ -609,8 +614,13 @@ class ProductController extends Controller
                 $query->where(function ($q) use ($tokens) {
                     foreach ($tokens as $token) {
                         $t = "%" . $token . "%";
-                        $q->where(function ($qq) use ($t) {
+                        // Product code "p{id}v{vendor}" (the auto SKU) also finds the product by id,
+                        // even when its SKU was customised or changed with a vendor switch.
+                        $codeId = preg_match('/^p(\d+)v\d*$/i', $token, $m) ? (int) $m[1] : null;
+                        $q->where(function ($qq) use ($t, $codeId) {
                             $qq->where('name', 'like', $t)
+                                ->orWhere('sku', 'like', $t)
+                                ->when($codeId, fn ($w) => $w->orWhere('id', $codeId))
 
                                 ->orWhere('slug', 'like', $t)
                                 ->orWhereHas('category', function ($qc) use ($t) {
@@ -652,8 +662,13 @@ class ProductController extends Controller
                 $query->where(function ($q) use ($tokens) {
                     foreach ($tokens as $token) {
                         $t = "%" . $token . "%";
-                        $q->where(function ($qq) use ($t) {
+                        // Product code "p{id}v{vendor}" (the auto SKU) also finds the product by id,
+                        // even when its SKU was customised or changed with a vendor switch.
+                        $codeId = preg_match('/^p(\d+)v\d*$/i', $token, $m) ? (int) $m[1] : null;
+                        $q->where(function ($qq) use ($t, $codeId) {
                             $qq->where('name', 'like', $t)
+                                ->orWhere('sku', 'like', $t)
+                                ->when($codeId, fn ($w) => $w->orWhere('id', $codeId))
 
                                 ->orWhere('slug', 'like', $t)
                                 ->orWhereHas('category', function ($qc) use ($t) {
@@ -699,8 +714,13 @@ class ProductController extends Controller
                 $query->where(function ($q) use ($tokens) {
                     foreach ($tokens as $token) {
                         $t = "%" . $token . "%";
-                        $q->where(function ($qq) use ($t) {
+                        // Product code "p{id}v{vendor}" (the auto SKU) also finds the product by id,
+                        // even when its SKU was customised or changed with a vendor switch.
+                        $codeId = preg_match('/^p(\d+)v\d*$/i', $token, $m) ? (int) $m[1] : null;
+                        $q->where(function ($qq) use ($t, $codeId) {
                             $qq->where('name', 'like', $t)
+                                ->orWhere('sku', 'like', $t)
+                                ->when($codeId, fn ($w) => $w->orWhere('id', $codeId))
 
                                 ->orWhere('slug', 'like', $t)
                                 ->orWhereHas('category', function ($qc) use ($t) {
@@ -1171,8 +1191,12 @@ class ProductController extends Controller
                 $query->where(function ($q) use ($tokens) {
                     foreach ($tokens as $token) {
                         $t = "%" . $token . "%";
-                        $q->where(function ($qq) use ($t) {
+                        // Product code "p{id}v{vendor}" (the auto SKU) also finds the product by id,
+                        // even when its SKU was customised or changed with a vendor switch.
+                        $codeId = preg_match('/^p(\d+)v\d*$/i', $token, $m) ? (int) $m[1] : null;
+                        $q->where(function ($qq) use ($t, $codeId) {
                             $qq->where('name', 'like', $t)
+                                ->when($codeId, fn ($w) => $w->orWhere('id', $codeId))
 
                                 ->orWhere('sku', 'like', $t)
                                 ->orWhereHas('category', function ($qc) use ($t) {
