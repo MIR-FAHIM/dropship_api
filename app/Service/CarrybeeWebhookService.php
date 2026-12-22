@@ -183,9 +183,12 @@ class CarrybeeWebhookService
                 $webhookEvent->message = 'Payment event received for a non-payable order; manual review required.';
                 $webhookEvent->processed_at = now();
                 $webhookEvent->save();
-                $this->notifyAdmins(
+                $this->alertAdminsPaid(
                     'CarryBee paid a cancelled/returned order',
-                    "Order {$order->order_number} got a CarryBee payment (invoice " . ($payload['invoice_id'] ?? '—') . ') while cancelled/returned. Please review.'
+                    "Order {$order->order_number} got a CarryBee payment (invoice " . ($payload['invoice_id'] ?? '—') . ') while cancelled/returned. Please review.',
+                    $order,
+                    (string) ($payload['invoice_id'] ?? ''),
+                    'review'
                 );
 
                 return ['ok' => true, 'http_code' => 202, 'message' => $webhookEvent->message, 'data' => ['event_id' => $webhookEvent->id, 'order_id' => $order->id]];
@@ -506,6 +509,9 @@ class CarrybeeWebhookService
         $order->loadMissing(['items.product.vendor', 'vendor']);
         $disbursedTo = $this->hasOwnDeliveryAccount($order) ? 'vendor' : 'platform';
         $previousPaymentStatus = $order->payment_status;
+        // Same payment reported again (CarryBee resend / catch-up): no second admin alert.
+        $alreadyRecorded = $order->carrybee_paid_at !== null && $previousPaymentStatus === 'paid'
+            && (string) $order->carrybee_invoice_id === $invoiceId;
 
         if ($invoiceId !== '') {
             $webhookEvent->invoice_id = $invoiceId;
@@ -537,11 +543,13 @@ class CarrybeeWebhookService
         if ($assigned?->needs_review) {
             // Partial delivery / amount mismatch: record the payment, hold settlement
             // until an admin approves (approveCourierReview).
-            $this->notificationService->createAdminNotifications([
-                'title' => 'CarryBee paid — settlement held for review',
-                'subtitle' => "CarryBee {$invoiceDisplay}: order #{$order->order_number} paid, but it needs review ({$assigned->review_reason}). Approve it to start settlement.",
-                'created_by' => null, 'is_seen' => false, 'type' => 'carrybee_paid', 'is_active' => true, 'image' => null, 'module' => 'order',
-            ]);
+            $alreadyRecorded || $this->alertAdminsPaid(
+                'CarryBee paid — settlement held for review',
+                "CarryBee {$invoiceDisplay}: order #{$order->order_number} paid, but it needs review ({$assigned->review_reason}). Approve it to start settlement.",
+                $order,
+                $invoiceId,
+                'review'
+            );
 
             return;
         }
@@ -562,16 +570,16 @@ class CarrybeeWebhookService
             }
         }
 
-        $this->notificationService->createAdminNotifications([
-            'title'      => 'CarryBee পেমেন্ট পরিশোধ (Order Paid)',
-            'subtitle'   => "CarryBee {$invoiceDisplay} দ্বারা অর্ডার #{$order->order_number} এর টাকা {$disbursedText} জমা হয়েছে।",
-            'created_by' => null,
-            'is_seen'    => false,
-            'type'       => 'carrybee_paid',
-            'is_active'  => true,
-            'image'      => null,
-            'module'     => 'order',
-        ]);
+        $netPayout = (float) ($result['courier_net_payout'] ?? 0);
+        $amountText = $netPayout > 0 ? '৳' . number_format($netPayout, 0, '.', ',') . ' ' : '';
+        $alreadyRecorded || $this->alertAdminsPaid(
+            'CarryBee পেমেন্ট পরিশোধ (Order Paid)',
+            "CarryBee {$invoiceDisplay} দ্বারা অর্ডার #{$order->order_number} এর {$amountText}টাকা {$disbursedText} জমা হয়েছে।",
+            $order,
+            $invoiceId,
+            $disbursedTo,
+            $netPayout
+        );
     }
 
     /**
@@ -893,6 +901,29 @@ class CarrybeeWebhookService
             'title' => $title, 'subtitle' => $subtitle, 'created_by' => null,
             'is_seen' => false, 'type' => 'order', 'is_active' => true, 'image' => null, 'module' => 'order',
         ]);
+    }
+
+    /**
+     * CarryBee paid an order: bell notification + FCM push to every admin (AdminAlertService).
+     * Sent after the webhook's transaction commits, so a rolled-back save never sends a
+     * "paid" push and the Firebase call never holds the transaction open.
+     */
+    private function alertAdminsPaid(string $title, string $subtitle, Order $order, string $invoiceId, string $disbursedTo, float $amount = 0.0): bool
+    {
+        $data = [
+            'type' => 'carrybee_paid',
+            'order_id' => (string) $order->id,
+            'order_number' => (string) $order->order_number,
+            'invoice_id' => $invoiceId,
+            'disbursed_to' => $disbursedTo,
+            'amount' => (string) round($amount, 2),
+        ];
+
+        DB::afterCommit(function () use ($title, $subtitle, $data) {
+            app(AdminAlertService::class)->send($title, $subtitle, $data, null, 'carrybee_paid', 'order');
+        });
+
+        return true;
     }
 
     private function notifyCreateFailed(Order $order, array $payload): void
