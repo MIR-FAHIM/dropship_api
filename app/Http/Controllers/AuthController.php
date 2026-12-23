@@ -145,6 +145,8 @@ class AuthController extends Controller
                 'expires_in_days' => ['nullable', 'integer', 'min:1', 'max:3650'],
                 'name' => ['nullable', 'string', 'max:255'],
                 'device_token' => ['nullable', 'string', 'max:255'],
+                // Which login page this is; only decides between accounts that share a phone number.
+                'account_type' => ['nullable', 'string', 'max:30'],
             ]);
 
             if (!empty($validated['email'])) {
@@ -167,7 +169,18 @@ class AuthController extends Controller
                     $local,
                 ]));
 
-                $user = User::whereIn('phone', $variants)->first();
+                // Phone numbers are not unique: use the account this password belongs to. If it fits
+                // several, take an active one, then the type this login page is for, then the oldest.
+                $accounts = User::whereIn('phone', $variants)->orderBy('id')->limit(10)->get();
+                $type = $validated['account_type'] ?? null;
+                $user = $accounts
+                    ->filter(fn (User $u) => Hash::check($validated['password'], $u->password))
+                    ->sortBy([
+                        fn (User $a, User $b) => (int) $a->banned <=> (int) $b->banned,
+                        fn (User $a, User $b) => ($b->user_type === $type) <=> ($a->user_type === $type),
+                        fn (User $a, User $b) => $a->id <=> $b->id,
+                    ])
+                    ->first() ?? $accounts->first();
             }
 
             if (!$user) {

@@ -2,6 +2,7 @@
 
 namespace App\Service;
 
+use App\Models\ActivityLog;
 use App\Models\Lead;
 use App\Models\LeadActivity;
 use App\Models\LoginSuccessLog;
@@ -660,6 +661,50 @@ class NursingService
             'reached_professional' => NursingCase::whereBetween('professional_at', [$from, $to])->count(),
             'avg_days_to_first_order' => $firstOrderDays->isNotEmpty() ? round($firstOrderDays->avg(), 1) : null,
             'by_stage' => collect(NursingCase::STAGES)->mapWithKeys(fn ($s) => [$s => (int) ($current[$s] ?? 0)])->all(),
+            'link' => $this->linkFunnel($from, $to),
+        ];
+    }
+
+    /**
+     * People who opened the Take Care link in the period, and how far those same people got
+     * (within 7 days of the end of the period). One browser counts once.
+     */
+    public function linkFunnel(Carbon $from, Carbon $to): array
+    {
+        $visitors = [];
+        ActivityLog::query()
+            ->where('action', ActivityLog::TAKE_CARE_LINK)
+            ->whereBetween('created_at', [$from, $to->copy()->addDays(7)])
+            ->orderBy('id')
+            ->select(['id', 'subject', 'meta', 'created_at'])
+            ->lazyById(1000)
+            ->each(function (ActivityLog $row) use (&$visitors, $to) {
+                $id = $row->meta['visitor'] ?? null;
+                if (!$id) {
+                    return;
+                }
+                if ($row->subject === 'opened' && !isset($visitors[$id]) && $row->created_at->lte($to)) {
+                    $visitors[$id] = ['guest' => (bool) ($row->meta['guest'] ?? false), 'steps' => []];
+                }
+                if (isset($visitors[$id])) {
+                    $visitors[$id]['steps'][$row->subject] = true;
+                }
+            });
+
+        $all = collect($visitors);
+        $reached = fn ($set, array $steps) => $set->filter(fn ($v) => array_intersect($steps, array_keys($v['steps'])) !== [])->count();
+        // A later step proves the earlier ones, even if that one message was lost.
+        $inside = ['logged_in', 'form_started', 'submitted', 'already_submitted'];
+        $guests = $all->where('guest', true);
+
+        return [
+            'opened' => $all->count(),
+            'opened_logged_out' => $guests->count(),
+            'logged_in' => $reached($all, $inside),
+            'logged_in_after_login_page' => $reached($guests, $inside),
+            'already_submitted' => $reached($all, ['already_submitted']),
+            'form_started' => $reached($all, ['form_started', 'submitted']),
+            'submitted' => $reached($all, ['submitted']),
         ];
     }
 }

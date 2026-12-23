@@ -14,8 +14,15 @@ class ActivityLog extends Model
     /** User clicked WhatsApp / call / email / sent the contact form. */
     public const CONTACT_CLICK = 'contact_click';
 
+    /**
+     * Someone arrived through the Take Care link (sent on WhatsApp). subject = the step reached,
+     * meta.visitor = a random id of that browser, meta.guest = was not logged in when they arrived.
+     */
+    public const TAKE_CARE_LINK = 'take_care_link';
+    public const TAKE_CARE_STEPS = ['opened', 'logged_in', 'form_started', 'submitted', 'already_submitted'];
+
     /** Actions the public /activity/track endpoint accepts. */
-    public const TRACKABLE = [self::CONTACT_CLICK];
+    public const TRACKABLE = [self::CONTACT_CLICK, self::TAKE_CARE_LINK];
     public const CONTACT_CHANNELS = ['whatsapp', 'call', 'email', 'contact_form', 'messenger'];
 
     public $timestamps = false;
