@@ -4,6 +4,7 @@ namespace App\Service\Connector;
 
 use App\Models\ConnectorGrant;
 use App\Models\User;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -138,6 +139,19 @@ class ConnectorAuthService
         if ($grant) {
             $this->revoke($grant);
         }
+    }
+
+    /** Connections that still work for this account (one per Claude app they signed in from). */
+    public function activeGrants(User $user): Collection
+    {
+        return ConnectorGrant::with('user')->where('user_id', $user->id)->whereNull('revoked_at')->whereNotNull('code_used_at')
+            ->where('refresh_expires_at', '>', now())->get()->filter(fn (ConnectorGrant $grant) => $this->stillValid($grant))->values();
+    }
+
+    /** Closes every connection of this account, also a sign-in that is only half finished. */
+    public function disconnect(User $user): void
+    {
+        ConnectorGrant::where('user_id', $user->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
     }
 
     private function revoke(ConnectorGrant $grant): void

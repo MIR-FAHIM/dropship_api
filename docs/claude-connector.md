@@ -13,6 +13,10 @@ Read-only: nothing can be ordered, paid or changed.
 ## Connect
 Open https://claude.ai/customize/connectors → Add → Add custom connector → paste the address → Connect → sign in with a dropshipper account.
 
+Dropshippers have a guide for this in their panel: **Claude AI** (`/app/claude-ai`). It shows the steps, whether their
+account is connected, ready questions, and a button to disconnect (`GET` / `DELETE /api/connector/claude`).
+Everyone uses their own Claude account; ResellerBrain pays for no AI use.
+
 ## How it works
 - `McpController`: the address Claude calls (Model Context Protocol, JSON-RPC over POST).
 - `ConnectorOAuthController` + `ConnectorAuthService`: sign-in (OAuth 2.1, code + PKCE). Only Claude's own return

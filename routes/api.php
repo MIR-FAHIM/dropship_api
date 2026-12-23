@@ -1001,6 +1001,10 @@ Route::prefix('mcp')->withoutMiddleware('token')->group(function () {
     });
 });
 
+// "Claude AI" page in the dropshipper panel (website login, not a Claude key)
+Route::get('/connector/claude', [\App\Http\Controllers\ConnectorConnectionController::class, 'show']);
+Route::delete('/connector/claude', [\App\Http\Controllers\ConnectorConnectionController::class, 'destroy']);
+
 // ==========================================
 // PARTNER EXTERNAL API (B2B E-COMMERCE CLIENT SITES)
 // ==========================================

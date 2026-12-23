@@ -205,6 +205,39 @@ class ClaudeConnectorTest extends TestCase
         $this->assertStringNotContainsString($key, $stored);
     }
 
+    public function test_the_panel_page_shows_and_closes_only_my_own_connection(): void
+    {
+        $as = fn (User $user) => ['Authorization' => 'Bearer ' . ApiTokenService::create($user)['plain']];
+        $mine = $as($this->me);
+        $this->getJson('/api/connector/claude')->assertUnauthorized();
+        $this->getJson('/api/connector/claude', $mine)->assertOk()->assertJsonPath('data.connected', false)
+            ->assertJsonPath('data.can_connect', true)->assertJsonPath('data.address', url('api/mcp'))->assertJsonPath('data.last_used_at', null);
+
+        $code = $this->code(); // signed in, but Claude has not fetched its key yet
+        $this->getJson('/api/connector/claude', $mine)->assertJsonPath('data.connected', false);
+        $key = $this->exchange($code)->json('access_token');
+        $otherKey = $this->exchange($this->code('01722222222'))->json('access_token');
+        $this->rpc($key, 'ping')->assertOk();
+        $seen = $this->getJson('/api/connector/claude', $mine)->assertJsonPath('data.connected', true);
+        $this->assertNotNull($seen->json('data.connected_at'));
+        $this->assertNotNull($seen->json('data.last_used_at'));
+        $this->assertStringNotContainsString($key, $seen->getContent());
+        $this->assertStringNotContainsString('hash', $seen->getContent());
+
+        $half = $this->code();
+        $this->deleteJson('/api/connector/claude', [], $mine)->assertOk()->assertJsonPath('data.connected', false);
+        $this->rpc($key, 'ping')->assertUnauthorized();
+        $this->exchange($half)->assertStatus(400);
+        $this->rpc($otherKey, 'ping')->assertOk();
+        $this->getJson('/api/connector/claude', ['Authorization' => "Bearer {$otherKey}"])->assertUnauthorized();
+
+        $again = $this->key();
+        $this->rpc($again, 'ping')->assertOk();
+        $this->me->forceFill(['password' => Hash::make('another-1')])->save();
+        $this->getJson('/api/connector/claude', $mine)->assertJsonPath('data.connected', false);
+        $this->getJson('/api/connector/claude', $as($this->user('vendor')))->assertJsonPath('data.can_connect', false);
+    }
+
     public function test_protocol_answers(): void
     {
         $key = $this->key();
