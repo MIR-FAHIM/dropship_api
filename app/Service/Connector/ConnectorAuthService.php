@@ -1,0 +1,180 @@
+<?php
+
+namespace App\Service\Connector;
+
+use App\Models\ConnectorGrant;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+/**
+ * Sign-in for the Claude connector (OAuth 2.1, code + PKCE). The keys are separate from the website's
+ * login tokens: they only open /api/mcp, which only reads. Only hashes are stored.
+ */
+class ConnectorAuthService
+{
+    public const CLIENT_ID = 'claude';
+    public const SCOPE = 'read';
+    public const ACCESS_SECONDS = 3600;
+
+    private const CODE_MINUTES = 5;
+    private const REFRESH_DAYS = 90;
+
+    /** If Claude lost our answer it may send the same refresh key again this soon; later it counts as stolen. */
+    private const RETRY_SECONDS = 60;
+
+    private const CLAUDE_CALLBACKS = [
+        'https://claude.ai/api/mcp/auth_callback',
+        'https://claude.com/api/mcp/auth_callback',
+    ];
+
+    public static function resourceUrl(): string
+    {
+        return url('api/mcp');
+    }
+
+    /** Claude's own callback, or a program on the user's own computer (Claude Code). Nothing else gets a code. */
+    public static function redirectAllowed(?string $uri): bool
+    {
+        return in_array($uri, self::CLAUDE_CALLBACKS, true) || self::isLocalRedirect($uri);
+    }
+
+    public static function isLocalRedirect(?string $uri): bool
+    {
+        return (bool) preg_match('#^http://(localhost|127\.0\.0\.1)(:\d{1,5})?/(oauth/)?callback$#D', (string) $uri);
+    }
+
+    public static function mayConnect(?User $user): bool
+    {
+        return $user && $user->user_type === 'dropshipper' && $user->banned === 0;
+    }
+
+    public function issueCode(User $user, string $redirectUri, string $challenge): string
+    {
+        // Old sign-ins that were never finished or have run out.
+        ConnectorGrant::where('user_id', $user->id)->where(fn ($q) => $q
+            ->where(fn ($w) => $w->whereNull('code_used_at')->where('code_expires_at', '<', now()))
+            ->orWhere('refresh_expires_at', '<', now()))->delete();
+
+        $code = 'rbc_code_' . Str::random(48);
+        ConnectorGrant::create([
+            'user_id' => $user->id,
+            'password_mark' => self::passwordMark($user),
+            'redirect_uri' => $redirectUri,
+            'code_challenge' => $challenge,
+            'code_hash' => hash('sha256', $code),
+            'code_expires_at' => now()->addMinutes(self::CODE_MINUTES),
+        ]);
+
+        return $code;
+    }
+
+    /** @return array<string, mixed>|null the keys, or null when the code is wrong, used or too old */
+    public function exchangeCode(string $code, string $verifier, string $redirectUri): ?array
+    {
+        return DB::transaction(function () use ($code, $verifier, $redirectUri) {
+            $grant = ConnectorGrant::where('code_hash', hash('sha256', $code))->lockForUpdate()->first();
+            if (!$grant || $grant->revoked_at) {
+                return null;
+            }
+            if ($grant->code_used_at) {
+                $this->revoke($grant); // a code works once: a second use means someone copied it
+
+                return null;
+            }
+
+            $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+            if ($grant->code_expires_at->isPast() || !hash_equals($grant->redirect_uri, $redirectUri)
+                || !hash_equals($grant->code_challenge, $challenge) || !$this->stillValid($grant)) {
+                return null;
+            }
+
+            $grant->code_used_at = now();
+
+            return $this->newKeys($grant);
+        });
+    }
+
+    /** @return array<string, mixed>|null */
+    public function refresh(string $refreshToken): ?array
+    {
+        return DB::transaction(function () use ($refreshToken) {
+            $hash = hash('sha256', $refreshToken);
+            $grant = ConnectorGrant::where('refresh_hash', $hash)->orWhere('previous_refresh_hash', $hash)->lockForUpdate()->first();
+            if (!$grant || $grant->revoked_at || !$grant->refresh_expires_at || $grant->refresh_expires_at->isPast() || !$this->stillValid($grant)) {
+                return null;
+            }
+            if ($grant->refresh_hash !== $hash && $grant->refreshed_at->lt(now()->subSeconds(self::RETRY_SECONDS))) {
+                $this->revoke($grant);
+
+                return null;
+            }
+
+            return $this->newKeys($grant);
+        });
+    }
+
+    /** The connected dropshipper's grant, or null when the key no longer works. */
+    public function resolve(?string $accessToken): ?ConnectorGrant
+    {
+        if (!$accessToken) {
+            return null;
+        }
+        $grant = ConnectorGrant::with('user')->where('access_hash', hash('sha256', $accessToken))->first();
+        if (!$grant || $grant->revoked_at || $grant->access_expires_at->isPast() || !$this->stillValid($grant)) {
+            return null;
+        }
+        if (!$grant->last_used_at || $grant->last_used_at->lt(now()->subMinutes(5))) {
+            $grant->forceFill(['last_used_at' => now()])->save();
+        }
+
+        return $grant;
+    }
+
+    public function revokeToken(string $token): void
+    {
+        $hash = hash('sha256', $token);
+        $grant = ConnectorGrant::where('access_hash', $hash)->orWhere('refresh_hash', $hash)->first();
+        if ($grant) {
+            $this->revoke($grant);
+        }
+    }
+
+    private function revoke(ConnectorGrant $grant): void
+    {
+        $grant->forceFill(['revoked_at' => now()])->save();
+    }
+
+    /** Account still active, still a dropshipper, and the password was not changed since connecting. */
+    private function stillValid(ConnectorGrant $grant): bool
+    {
+        return self::mayConnect($grant->user) && hash_equals($grant->password_mark, self::passwordMark($grant->user));
+    }
+
+    private static function passwordMark(User $user): string
+    {
+        return hash('sha256', (string) $user->password);
+    }
+
+    private function newKeys(ConnectorGrant $grant): array
+    {
+        $access = 'rbc_at_' . Str::random(64);
+        $refresh = 'rbc_rt_' . Str::random(64);
+        $grant->forceFill([
+            'access_hash' => hash('sha256', $access),
+            'access_expires_at' => now()->addSeconds(self::ACCESS_SECONDS),
+            'previous_refresh_hash' => $grant->refresh_hash,
+            'refresh_hash' => hash('sha256', $refresh),
+            'refreshed_at' => now(),
+            'refresh_expires_at' => now()->addDays(self::REFRESH_DAYS),
+        ])->save();
+
+        return [
+            'access_token' => $access,
+            'token_type' => 'Bearer',
+            'expires_in' => self::ACCESS_SECONDS,
+            'refresh_token' => $refresh,
+            'scope' => self::SCOPE,
+        ];
+    }
+}

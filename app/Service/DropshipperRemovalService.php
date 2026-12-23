@@ -41,6 +41,7 @@ class DropshipperRemovalService
     /** Account-only data, removed on both delete and close. */
     private const ACCOUNT = [
         'api_tokens' => ['api_tokens', 'user_id', 'লগইন টোকেন'],
+        'connector_grants' => ['connector_grants', 'user_id', 'Claude সংযোগ'],
         'bank_accounts' => ['user_bank_accounts', 'user_id', 'ব্যাংক / MFS অ্যাকাউন্ট'],
         'kyc_documents' => ['documents_kyc', 'user_id', 'KYC ডকুমেন্ট'],
         'delivery_addresses' => ['delivery_addresses', 'user_id', 'ঠিকানা'],

@@ -982,6 +982,26 @@ Route::prefix('feed-posts')->group(function () {
 Route::get('/getPostByType/{type}', [FeedPostController::class, 'index'])->withoutMiddleware('token');
 
 // ==========================================
+// CLAUDE CONNECTOR: a dropshipper signs in and Claude can read (only read) products, their orders and wallet.
+// It has its own keys (ConnectorAuthService), so no website login token here. See docs/claude-connector.md.
+// ==========================================
+Route::prefix('mcp')->withoutMiddleware('token')->group(function () {
+    Route::match(['get', 'post', 'delete'], '/', [\App\Http\Controllers\McpController::class, 'handle']);
+    Route::controller(\App\Http\Controllers\ConnectorOAuthController::class)->group(function () {
+        Route::get('/.well-known/oauth-protected-resource', 'resourceMetadata');
+        Route::get('/.well-known/openid-configuration', 'serverMetadata');
+        Route::get('/.well-known/oauth-authorization-server', 'serverMetadata');
+        Route::get('/oauth/jwks', 'jwks');
+        Route::get('/oauth/authorize', 'showSignIn')->middleware('throttle:60,1,connector-page');
+        Route::post('/oauth/authorize', 'signIn')->middleware('throttle:20,1,connector-login');
+        // These three are called by Claude's own servers, so many people share one IP address.
+        Route::post('/oauth/register', 'register')->middleware('throttle:300,1,connector-register');
+        Route::post('/oauth/token', 'token')->middleware('throttle:600,1,connector-token');
+        Route::post('/oauth/revoke', 'revoke')->middleware('throttle:300,1,connector-revoke');
+    });
+});
+
+// ==========================================
 // PARTNER EXTERNAL API (B2B E-COMMERCE CLIENT SITES)
 // ==========================================
 Route::prefix('partner/v1')

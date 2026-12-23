@@ -149,39 +149,12 @@ class AuthController extends Controller
                 'account_type' => ['nullable', 'string', 'max:30'],
             ]);
 
-            if (!empty($validated['email'])) {
-                $user = User::where('email', $validated['email'])->first();
-            } elseif (!empty($validated['phone'])) {
-                $rawPhone = trim($validated['phone']);
-                $digits = preg_replace('/\D+/', '', $rawPhone);
-
-                $local = preg_replace('/^88/', '', $digits);
-                $local = preg_replace('/^0/', '', $local);
-
-                $variants = array_filter(array_unique([
-                    $rawPhone,
-                    $digits,
-                    '+88' . '0' . $local,
-                    '+88' . $local,
-                    '88' . '0' . $local,
-                    '88' . $local,
-                    '0' . $local,
-                    $local,
-                ]));
-
-                // Phone numbers are not unique: use the account this password belongs to. If it fits
-                // several, take an active one, then the type this login page is for, then the oldest.
-                $accounts = User::whereIn('phone', $variants)->orderBy('id')->limit(10)->get();
-                $type = $validated['account_type'] ?? null;
-                $user = $accounts
-                    ->filter(fn (User $u) => Hash::check($validated['password'], $u->password))
-                    ->sortBy([
-                        fn (User $a, User $b) => (int) $a->banned <=> (int) $b->banned,
-                        fn (User $a, User $b) => ($b->user_type === $type) <=> ($a->user_type === $type),
-                        fn (User $a, User $b) => $a->id <=> $b->id,
-                    ])
-                    ->first() ?? $accounts->first();
-            }
+            $user = \App\Service\LoginAccountFinder::find(
+                $validated['email'] ?? null,
+                $validated['phone'] ?? null,
+                $validated['password'],
+                $validated['account_type'] ?? null,
+            );
 
             if (!$user) {
                 $reason = !empty($validated['email'])
