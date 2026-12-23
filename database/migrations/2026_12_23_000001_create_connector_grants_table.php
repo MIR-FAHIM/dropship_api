@@ -9,9 +9,13 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // A first try on the server stopped halfway and left this table empty and without its keys.
+        Schema::dropIfExists('connector_grants');
+
         Schema::create('connector_grants', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('user_id')->constrained('users')->cascadeOnDelete();
+            $table->unsignedInteger('user_id'); // users.id is an unsigned int, not a bigint
+            $table->foreign('user_id')->references('id')->on('users')->cascadeOnDelete();
             $table->string('password_mark', 64); // changes with the password: a new password disconnects
             $table->string('redirect_uri', 255);
             $table->string('code_challenge', 128);
