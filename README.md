@@ -19,7 +19,6 @@ ALTER TABLE transactions MODIFY COLUMN user_name DOUBLE(10, 2); //INT,VARCHAR(25
 ALTER TABLE notifications ADD type VARCHAR(255); // add new column
 ALTER TABLE contents ADD is_author_writting boolean; // add new column
 ALTER TABLE notifications DROP COLUMN sent_to; // remove a column
-DB_PASSWORD=mir0188_2024
 
 
 
