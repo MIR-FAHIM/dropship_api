@@ -88,6 +88,10 @@ class ActivityEventCatalog
         'claude.open' => ['growth', 'Claude খোলা'],
         'claude.ask' => ['growth', 'Claude-এর জন্য প্রশ্ন বাছাই'],
         'claude.disconnect' => ['growth', 'Claude সংযোগ বন্ধ'],
+        // Saved by the server (ConnectorAuthService), not sent by the panel
+        'claude.connected' => ['growth', 'Claude যুক্ত হয়েছে'],
+        'claude.connect_failed' => ['growth', 'Claude যুক্ত করা যায়নি'],
+        'claude.used' => ['growth', 'Claude দিয়ে তথ্য দেখা (দিনে একবার গণনা)'],
         'website.save' => ['growth', 'ওয়েবসাইট (API) সেটিংস সেভ'],
         'website.copy_key' => ['growth', 'API কী / সিক্রেট কপি'],
         'website.regenerate_secret' => ['growth', 'সিক্রেট নতুন করে তৈরি'],

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Service\ActivityEventService;
 use App\Service\Connector\ConnectorAuthService;
 use App\Service\Connector\ConnectorTools;
 use Illuminate\Http\Request;
@@ -19,7 +20,7 @@ class McpController extends Controller
     private const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
     private const CALLS_PER_MINUTE = 60;
 
-    public function handle(Request $request, ConnectorAuthService $auth, ConnectorTools $tools): Response
+    public function handle(Request $request, ConnectorAuthService $auth, ConnectorTools $tools, ActivityEventService $activity): Response
     {
         // Browser pages of other sites may not call this address.
         $origin = $request->headers->get('Origin');
@@ -65,12 +66,12 @@ class McpController extends Controller
             ]),
             'ping' => $this->result($id, (object) []),
             'tools/list' => $this->result($id, ['tools' => $tools->definitions()]),
-            'tools/call' => $this->call($id, $params, $grant->id, $grant->user, $tools),
+            'tools/call' => $this->call($id, $params, $grant->id, $grant->user, $tools, $activity),
             default => $this->error($id, -32601, 'Method not found'),
         };
     }
 
-    private function call(mixed $id, array $params, int $grantId, User $user, ConnectorTools $tools): Response
+    private function call(mixed $id, array $params, int $grantId, User $user, ConnectorTools $tools, ActivityEventService $activity): Response
     {
         $name = $params['name'] ?? null;
         if (!is_string($name) || !$tools->has($name)) {
@@ -91,6 +92,8 @@ class McpController extends Controller
 
             return $this->toolError($id, 'ResellerBrain could not load this right now. Try again in a moment.');
         }
+
+        $activity->recordOncePerDay($user, 'claude.used');
 
         return is_string($data)
             ? $this->toolError($id, $data)

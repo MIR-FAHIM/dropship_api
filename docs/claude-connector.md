@@ -24,6 +24,7 @@ Everyone uses their own Claude account; ResellerBrain pays for no AI use.
 - `ConnectorTools`: the tools. Orders and wallet always start from the signed-in user, never from an id Claude sends.
 - Keys work only on `/api/mcp`, last 1 hour and renew themselves for up to 90 days without use. Only hashes are stored.
 - A new password, a switched-off account or a removed account ends the connection.
+- Activity log: the admin dropshipper activity report gets `claude.connected`, `claude.connect_failed` (wrong password or account off), `claude.disconnect` and `claude.used` (once a day per dropshipper). What they ask Claude is never sent to us or stored.
 - Limits: 60 look-ups a minute per connection; 8 wrong passwords lock that login on this page for 15 minutes.
 
 ## Never sent to Claude

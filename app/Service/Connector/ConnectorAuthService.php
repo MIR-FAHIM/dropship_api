@@ -4,6 +4,7 @@ namespace App\Service\Connector;
 
 use App\Models\ConnectorGrant;
 use App\Models\User;
+use App\Service\ActivityEventService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -28,6 +29,10 @@ class ConnectorAuthService
         'https://claude.ai/api/mcp/auth_callback',
         'https://claude.com/api/mcp/auth_callback',
     ];
+
+    public function __construct(private ActivityEventService $activity)
+    {
+    }
 
     public static function resourceUrl(): string
     {
@@ -73,7 +78,8 @@ class ConnectorAuthService
     /** @return array<string, mixed>|null the keys, or null when the code is wrong, used or too old */
     public function exchangeCode(string $code, string $verifier, string $redirectUri): ?array
     {
-        return DB::transaction(function () use ($code, $verifier, $redirectUri) {
+        $connected = null;
+        $keys = DB::transaction(function () use ($code, $verifier, $redirectUri, &$connected) {
             $grant = ConnectorGrant::where('code_hash', hash('sha256', $code))->lockForUpdate()->first();
             if (!$grant || $grant->revoked_at) {
                 return null;
@@ -91,9 +97,15 @@ class ConnectorAuthService
             }
 
             $grant->code_used_at = now();
+            $connected = $grant->user;
 
             return $this->newKeys($grant);
         });
+        if ($keys && $connected) {
+            $this->activity->record($connected, 'claude.connected');
+        }
+
+        return $keys;
     }
 
     /** @return array<string, mixed>|null */
@@ -132,12 +144,16 @@ class ConnectorAuthService
         return $grant;
     }
 
+    /** Claude closed the connection from its side. The panel's own button is logged by the panel. */
     public function revokeToken(string $token): void
     {
         $hash = hash('sha256', $token);
         $grant = ConnectorGrant::where('access_hash', $hash)->orWhere('refresh_hash', $hash)->first();
-        if ($grant) {
+        if ($grant && !$grant->revoked_at) {
             $this->revoke($grant);
+            if ($grant->user) {
+                $this->activity->record($grant->user, 'claude.disconnect', 'Claude থেকে');
+            }
         }
     }
 

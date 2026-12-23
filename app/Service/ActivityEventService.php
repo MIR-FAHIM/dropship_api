@@ -148,6 +148,57 @@ class ActivityEventService
         return count($rows);
     }
 
+    /** One action the server itself saw. Never throws: the log must not break what the dropshipper is doing. */
+    public function record(User $user, string $code, ?string $value = null): void
+    {
+        try {
+            if ($typeId = $this->typeIdForServer($code)) {
+                $this->insertServerEvent($user, $typeId, $value);
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Activity event {$code} not saved: " . $e->getMessage());
+        }
+    }
+
+    /** Same, but at most once per Dhaka day for each dropshipper. */
+    public function recordOncePerDay(User $user, string $code): void
+    {
+        try {
+            $day = now(self::TZ)->toDateString();
+            if (!Cache::add("activity_once:{$code}:{$user->id}:{$day}", 1, now(self::TZ)->endOfDay())) {
+                return;
+            }
+            $typeId = $this->typeIdForServer($code);
+            // The cache can be cleared during the day, so the table has the last word.
+            if ($typeId && !DB::table('activity_events')->where('user_id', $user->id)->where('event_type_id', $typeId)
+                ->where('created_at', '>=', $this->dayBounds($day)[0])->exists()) {
+                $this->insertServerEvent($user, $typeId, null);
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Activity event {$code} not saved: " . $e->getMessage());
+        }
+    }
+
+    /** A code that is new in the catalog is added right away instead of waiting for the nightly sync. */
+    private function typeIdForServer(string $code): ?int
+    {
+        $id = $this->typeIds()[$code] ?? null;
+        if (!$id && isset(ActivityEventCatalog::TYPES[$code]) && !$this->typeIdAny($code)) {
+            $this->syncTypes();
+            $id = $this->typeIds()[$code] ?? null;
+        }
+
+        return $id;
+    }
+
+    private function insertServerEvent(User $user, int $typeId, ?string $value): void
+    {
+        DB::table('activity_events')->insert([
+            'created_at' => now()->format('Y-m-d H:i:s'), 'user_id' => $user->id, 'event_type_id' => $typeId,
+            'page_id' => null, 'subject_id' => null, 'value' => $value === null ? null : mb_substr($value, 0, 80), 'device' => 0,
+        ]);
+    }
+
     /* ================================================================ rollups */
 
     /** UTC bounds of one Dhaka day. */

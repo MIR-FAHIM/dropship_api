@@ -348,7 +348,64 @@ class ClaudeConnectorTest extends TestCase
         $this->assertSame($before, $count());
     }
 
+    public function test_the_activity_report_shows_who_connected_failed_used_and_disconnected(): void
+    {
+        \DB::table('activity_event_types')->where('code', 'like', 'claude.%')->delete(); // as on a server before the nightly sync
+        \Cache::flush();
+
+        $this->signIn('01711111111', 'wrong-pass')->assertUnauthorized();
+        $this->signIn('01799999999', 'wrong-pass')->assertUnauthorized(); // nobody's number
+        $this->signIn('01733333333', self::PASSWORD)->assertForbidden();  // a supplier
+        $this->assertSame([['claude.connect_failed', $this->me->id, 'পাসওয়ার্ড ভুল']], $this->activity());
+
+        $code = $this->code();
+        $this->assertCount(1, $this->activity(), 'signing in alone is not yet connected');
+        $keys = $this->exchange($code)->assertOk()->json();
+        $keys = $this->renew($keys['refresh_token'])->assertOk()->json(); // renewing is not a new connection
+        $this->rpc($keys['access_token'], 'tools/list')->assertOk();      // Claude looking around is not use
+        $this->assertSame(['claude.connected', $this->me->id, null], $this->activity()[1]);
+        $this->assertCount(2, $this->activity());
+
+        $this->tool($keys['access_token'], 'search_products');
+        $this->tool($keys['access_token'], 'get_my_wallet');
+        \Cache::flush();
+        $this->tool($keys['access_token'], 'get_my_wallet');
+        $this->assertSame(['claude.used', $this->me->id, null], $this->activity()[2]);
+        $this->assertCount(3, $this->activity(), 'use counts once a day, also after the cache was cleared');
+
+        foreach ([1, 2] as $_) {
+            $this->post('/api/mcp/oauth/revoke', ['token' => $keys['refresh_token']])->assertOk();
+        }
+        $this->assertSame(['claude.disconnect', $this->me->id, 'Claude থেকে'], $this->activity()[3]);
+        $this->assertCount(4, $this->activity());
+
+        $this->travel(1)->days();
+        $this->tool($this->key(), 'get_my_wallet');
+        $this->assertSame(['claude.connected', 'claude.used'], array_column(array_slice($this->activity(), 4), 0));
+
+        $events = app(\App\Service\ActivityEventService::class);
+        $events->rollup(now('Asia/Dhaka')->toDateString());
+        $this->assertSame([$this->me->id], array_column($events->people($events->range('day'), 'claude.connected'), 'user_id'));
+        $this->assertCount(6, $events->timeline($this->me->id)['items']);
+        $this->assertCount(0, $events->timeline($this->other->id)['items']);
+    }
+
+    public function test_a_broken_activity_log_does_not_stop_claude(): void
+    {
+        \Schema::drop('activity_events');
+        $key = $this->key();
+        $this->tool($key, 'get_my_wallet');
+        $this->post('/api/mcp/oauth/revoke', ['token' => $key])->assertOk();
+        $this->rpc($key, 'ping')->assertUnauthorized();
+    }
+
     // --- helpers ---
+
+    private function activity(): array
+    {
+        return \DB::table('activity_events as e')->join('activity_event_types as t', 't.id', '=', 'e.event_type_id')
+            ->orderBy('e.id')->get(['t.code', 'e.user_id', 'e.value'])->map(fn ($r) => [$r->code, (int) $r->user_id, $r->value])->all();
+    }
 
     private function user(string $type, array $extra = []): User
     {

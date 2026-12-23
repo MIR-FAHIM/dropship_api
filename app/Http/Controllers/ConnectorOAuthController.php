@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\LoginError;
 use App\Models\LoginSuccessLog;
 use App\Models\User;
+use App\Service\ActivityEventService;
 use App\Service\Connector\ConnectorAuthService;
 use App\Service\LoginAccountFinder;
 use Illuminate\Http\JsonResponse;
@@ -22,7 +23,7 @@ class ConnectorOAuthController extends Controller
     private const MAX_WRONG_PASSWORDS = 8;
     private const WRONG_PASSWORD_WINDOW = 900;
 
-    public function __construct(private ConnectorAuthService $auth)
+    public function __construct(private ConnectorAuthService $auth, private ActivityEventService $activity)
     {
     }
 
@@ -127,12 +128,12 @@ class ConnectorOAuthController extends Controller
         $user = LoginAccountFinder::find($isEmail ? $login : null, $isEmail ? null : $login, $password, 'dropshipper');
         if (!$user || !Hash::check($password, (string) $user->password)) {
             RateLimiter::hit($limitKey, self::WRONG_PASSWORD_WINDOW);
-            $this->logFailure($request, $user, 'Claude connector: wrong login');
+            $this->logFailure($request, $user, 'Claude connector: wrong login', 'পাসওয়ার্ড ভুল');
 
             return $show('মোবাইল/ইমেইল বা পাসওয়ার্ড সঠিক নয়।', 401);
         }
         if (!ConnectorAuthService::mayConnect($user)) {
-            $this->logFailure($request, $user, 'Claude connector: account not allowed');
+            $this->logFailure($request, $user, 'Claude connector: account not allowed', 'অ্যাকাউন্ট চালু নেই');
 
             return $show($user->user_type === 'dropshipper'
                 ? 'আপনার অ্যাকাউন্ট এখনো চালু হয়নি বা বন্ধ আছে। সাপোর্টে যোগাযোগ করুন।'
@@ -252,8 +253,11 @@ class ConnectorOAuthController extends Controller
         return response()->json(['error' => $error, 'error_description' => $description], $status, ['Cache-Control' => 'no-store']);
     }
 
-    private function logFailure(Request $request, ?User $user, string $message): void
+    private function logFailure(Request $request, ?User $user, string $message, string $reason): void
     {
+        if ($user?->user_type === 'dropshipper') {
+            $this->activity->record($user, 'claude.connect_failed', $reason);
+        }
         try {
             LoginError::create(['user_id' => $user?->id, 'level' => 'warning', 'message' => $message, 'url' => $request->url(), 'method' => 'POST',
                 'ip_address' => $request->ip(), 'user_agent' => $request->userAgent(), 'created_at' => now()]);
