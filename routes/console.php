@@ -135,6 +135,48 @@ Artisan::command('activity:partition', function (\App\Service\ActivityEventServi
     $this->info($added ? 'Added partitions: ' . implode(', ', $added) : 'Partitions already in place (or the table is not partitioned).');
 })->purpose('Create monthly partitions for activity_events ahead of time');
 
+// Claude for admins: only accounts added here, on the server, can connect. See docs/claude-connector.md.
+Artisan::command('connector:admin-add {account : Email or user id of the admin}', function () {
+    $account = trim((string) $this->argument('account'));
+    $user = ctype_digit($account) ? \App\Models\User::find((int) $account) : \App\Models\User::where('email', $account)->first();
+    if (!$user || !$user->canManagePlatformAccounts()) {
+        $this->error('No active admin account found for this. Use the email or the user id of an admin.');
+
+        return 1;
+    }
+    $secret = \App\Service\Connector\Totp::newSecret();
+    $this->info("Admin: {$user->name} (user {$user->id})");
+    $this->line('1. Open Google Authenticator (or a similar app) on your phone, tap +, then "Enter a setup key".');
+    $this->line('2. Account name: ResellerBrain Admin. Key: ' . implode(' ', str_split($secret, 4)) . '. Type: Time based.');
+    $this->line('Do not share this key or send it in a chat.');
+    if (\App\Service\Connector\Totp::matchingStep($secret, (string) $this->ask('3. Type the 6-digit code the app shows now')) === null) {
+        $this->error('The code is not right, so nothing was saved. Delete that entry in the app and run this command again.');
+
+        return 1;
+    }
+    \App\Models\ConnectorAdmin::updateOrCreate(['user_id' => $user->id], ['totp_secret' => $secret, 'totp_last_step' => null]);
+    app(\App\Service\Connector\ConnectorAuthService::class)->disconnect($user, \App\Service\Connector\ConnectorAudience::Admin);
+    \App\Models\ConnectorAdminLog::note($user->id, 'added to the list', 'On the server');
+    $this->info('Done. This admin can now connect Claude with the address ' . \App\Service\Connector\ConnectorAudience::Admin->resourceUrl());
+
+    return 0;
+})->purpose('Let one admin account connect Claude, with codes from an authenticator app');
+
+Artisan::command('connector:admin-remove {account : Email or user id}', function () {
+    $account = trim((string) $this->argument('account'));
+    $user = ctype_digit($account) ? \App\Models\User::find((int) $account) : \App\Models\User::where('email', $account)->first();
+    if (!$user || !\App\Models\ConnectorAdmin::where('user_id', $user->id)->delete()) {
+        $this->error('This account is not on the list.');
+
+        return 1;
+    }
+    app(\App\Service\Connector\ConnectorAuthService::class)->disconnect($user, \App\Service\Connector\ConnectorAudience::Admin);
+    \App\Models\ConnectorAdminLog::note($user->id, 'removed from the list', 'On the server');
+    $this->info("Removed {$user->name}. Claude is disconnected for this account.");
+
+    return 0;
+})->purpose('Stop one admin account from connecting Claude and end its connections');
+
 Schedule::command('leads:sync-inactive')->dailyAt('08:00')->withoutOverlapping()->onOneServer();
 Schedule::command('facebook:check-pages')->dailyAt('09:00')->withoutOverlapping()->onOneServer();
 Schedule::command('carrybee:catch-up')->everyThirtyMinutes()->withoutOverlapping()->onOneServer();

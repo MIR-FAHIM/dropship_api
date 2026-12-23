@@ -2,9 +2,10 @@
 
 namespace App\Models;
 
+use App\Service\Connector\ConnectorAudience;
 use Illuminate\Database\Eloquent\Model;
 
-/** A dropshipper's connection from Claude. Its keys work only on /api/mcp (see ConnectorAuthService). */
+/** One account's connection from Claude. Its keys work only on its audience's address (see ConnectorAuthService). */
 class ConnectorGrant extends Model
 {
     protected $guarded = [];
@@ -12,6 +13,7 @@ class ConnectorGrant extends Model
     protected $hidden = ['password_mark', 'code_challenge', 'code_hash', 'access_hash', 'refresh_hash', 'previous_refresh_hash'];
 
     protected $casts = [
+        'audience' => ConnectorAudience::class,
         'code_expires_at' => 'datetime',
         'code_used_at' => 'datetime',
         'access_expires_at' => 'datetime',

@@ -12,7 +12,6 @@ use App\Models\User;
 use App\Service\OrderAccountingService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 
 /**
@@ -21,36 +20,13 @@ use Illuminate\Support\Str;
  */
 class ConnectorTools
 {
+    use ConnectorToolSet;
+
     private const TIMEZONE = 'Asia/Dhaka';
     private const PAGE_SIZE = 10;
 
     public function __construct(private OrderAccountingService $accounting)
     {
-    }
-
-    public function has(string $name): bool
-    {
-        return isset($this->tools()[$name]);
-    }
-
-    public function definitions(): array
-    {
-        return collect($this->tools())->map(fn (array $tool, string $name) => [
-            'name' => $name,
-            'title' => $tool['title'],
-            'description' => $tool['description'],
-            'inputSchema' => ['type' => 'object', 'properties' => (object) $tool['properties'], 'required' => $tool['required'] ?? [], 'additionalProperties' => false],
-            'annotations' => ['title' => $tool['title'], 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false],
-        ])->values()->all();
-    }
-
-    /** @return array<string, mixed>|string the data, or a sentence saying why there is none */
-    public function run(string $name, array $input, User $user): array|string
-    {
-        $tool = $this->tools()[$name];
-        $data = Validator::make($input, $tool['rules'])->validate();
-
-        return $this->{$tool['method']}(array_filter($data, fn ($v) => $v !== null && $v !== ''), $user);
     }
 
     private function tools(): array
@@ -386,15 +362,5 @@ class ConnectorTools
     private function stageLabel(?string $stage): ?string
     {
         return $stage ? (config('carrybee.event_labels')[$stage] ?? $stage) : null; // keys contain dots, so no dot lookup
-    }
-
-    private function time($value): ?string
-    {
-        return $value ? Carbon::parse($value)->timezone(self::TIMEZONE)->format('Y-m-d H:i') : null;
-    }
-
-    private function website(string $path): string
-    {
-        return rtrim((string) config('app.frontend_url', 'https://resellerbrain.com'), '/') . '/' . $path;
     }
 }

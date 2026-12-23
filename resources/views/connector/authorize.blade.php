@@ -32,6 +32,17 @@
         <h1>সংযোগ করা যায়নি</h1>
         <p class="note bad" role="alert">{{ $problem }}</p>
     @else
+        @if ($isAdmin)
+        <h1>Claude-এর সাথে ResellerBrain অ্যাডমিন যুক্ত করুন</h1>
+        <p class="note warn">এটি অ্যাডমিনের জন্য। আপনি নিজে Claude থেকে এটি শুরু না করলে বাতিল করুন।</p>
+        <p>অনুমতি দিলে Claude পুরো ব্যবসার এই তথ্যগুলো দেখতে পারবে:</p>
+        <ul>
+            <li>সব অর্ডার, বিক্রি ও ক্যাশফ্লো</li>
+            <li>কে কাকে কত টাকা দেবে, CarryBee-এর গরমিল</li>
+            <li>ড্রপশিপার, ভেন্ডর, পণ্য ও স্টক</li>
+        </ul>
+        <p>কাস্টমারের নাম, ফোন ও ঠিকানা দেখতে পারবে না। কিছু বদলাতেও পারবে না।</p>
+        @else
         <h1>Claude-এর সাথে ResellerBrain যুক্ত করুন</h1>
         <p>আপনার ড্রপশিপার অ্যাকাউন্ট দিয়ে লগইন করুন। Claude শুধু দেখতে পারবে:</p>
         <ul>
@@ -40,13 +51,14 @@
             <li>আপনার ওয়ালেট ব্যালেন্স ও লেনদেন</li>
         </ul>
         <p>Claude অর্ডার দিতে, টাকা তুলতে বা কিছু বদলাতে পারবে না।</p>
+        @endif
         @if ($isLocal)
             <p class="note warn">এই সংযোগটি আপনার নিজের কম্পিউটারের একটি প্রোগ্রামে যাবে। আপনি নিজে এটি শুরু না করলে বাতিল করুন।</p>
         @endif
         @if ($error)
             <p class="note bad" role="alert">{{ $error }}</p>
         @endif
-        <form method="post" action="{{ url('api/mcp/oauth/authorize') }}">
+        <form method="post" action="{{ $action }}">
             @foreach ($fields as $name => $value)
                 <input type="hidden" name="{{ $name }}" value="{{ $value }}">
             @endforeach
@@ -54,6 +66,10 @@
             <input id="login" name="login" value="{{ $login }}" autocomplete="username" maxlength="191" required autofocus>
             <label for="password">পাসওয়ার্ড</label>
             <input id="password" name="password" type="password" autocomplete="current-password" maxlength="191" required>
+            @if ($isAdmin)
+                <label for="otp">Authenticator অ্যাপের ৬ সংখ্যার কোড</label>
+                <input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
+            @endif
             <button type="submit" name="action" value="allow">লগইন করে অনুমতি দিন</button>
             <button type="submit" name="action" value="cancel" class="plain" formnovalidate>বাতিল</button>
         </form>

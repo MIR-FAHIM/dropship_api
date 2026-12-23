@@ -2,10 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ConnectorAdmin;
+use App\Models\ConnectorAdminLog;
 use App\Models\LoginError;
 use App\Models\LoginSuccessLog;
 use App\Models\User;
 use App\Service\ActivityEventService;
+use App\Service\Connector\ConnectorAudience;
 use App\Service\Connector\ConnectorAuthService;
 use App\Service\LoginAccountFinder;
 use Illuminate\Http\JsonResponse;
@@ -16,7 +19,8 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * "Sign in with ResellerBrain" for Claude. Claude sends the dropshipper to our page, they type their password
- * here (Claude never sees it), and Claude gets a key that can only read their own data.
+ * here (Claude never sees it), and Claude gets a key that can only read their own data. The same code serves the
+ * admin connector (/api/mcp-admin): only listed admins, and also a 6-digit code from their authenticator app.
  */
 class ConnectorOAuthController extends Controller
 {
@@ -28,21 +32,21 @@ class ConnectorOAuthController extends Controller
     }
 
     /** GET /mcp/.well-known/oauth-protected-resource */
-    public function resourceMetadata(): JsonResponse
+    public function resourceMetadata(Request $request): JsonResponse
     {
         return response()->json([
-            'resource' => ConnectorAuthService::resourceUrl(),
-            'authorization_servers' => [ConnectorAuthService::resourceUrl()],
+            'resource' => ConnectorAudience::of($request)->resourceUrl(),
+            'authorization_servers' => [ConnectorAudience::of($request)->resourceUrl()],
             'scopes_supported' => [ConnectorAuthService::SCOPE],
             'bearer_methods_supported' => ['header'],
-            'resource_name' => 'ResellerBrain',
+            'resource_name' => ConnectorAudience::of($request) === ConnectorAudience::Admin ? 'ResellerBrain Admin' : 'ResellerBrain',
         ], 200, [], JSON_UNESCAPED_SLASHES);
     }
 
     /** GET /mcp/.well-known/openid-configuration (and oauth-authorization-server) */
-    public function serverMetadata(): JsonResponse
+    public function serverMetadata(Request $request): JsonResponse
     {
-        $base = ConnectorAuthService::resourceUrl();
+        $base = ConnectorAudience::of($request)->resourceUrl();
 
         return response()->json([
             'issuer' => $base,
@@ -76,7 +80,8 @@ class ConnectorOAuthController extends Controller
     public function register(Request $request): JsonResponse
     {
         $uris = $request->input('redirect_uris');
-        if (!is_array($uris) || $uris === [] || collect($uris)->contains(fn ($u) => !is_string($u) || !ConnectorAuthService::redirectAllowed($u))) {
+        $audience = ConnectorAudience::of($request);
+        if (!is_array($uris) || $uris === [] || collect($uris)->contains(fn ($u) => !is_string($u) || !ConnectorAuthService::redirectAllowed($u, $audience))) {
             return $this->oauthError('invalid_redirect_uri', 'Only Claude can connect to ResellerBrain.');
         }
 
@@ -95,17 +100,17 @@ class ConnectorOAuthController extends Controller
     public function showSignIn(Request $request): Response
     {
         if ($problem = $this->requestProblem($request)) {
-            return $this->page(['problem' => $problem], 400);
+            return $this->page($request, ['problem' => $problem], 400);
         }
 
-        return $this->page(['fields' => $this->flowFields($request)]);
+        return $this->page($request, ['fields' => $this->flowFields($request)]);
     }
 
     /** POST /mcp/oauth/authorize */
     public function signIn(Request $request): Response
     {
         if ($problem = $this->requestProblem($request)) {
-            return $this->page(['problem' => $problem], 400);
+            return $this->page($request, ['problem' => $problem], 400);
         }
         $fields = $this->flowFields($request);
         if ($request->input('action') === 'cancel') {
@@ -114,25 +119,29 @@ class ConnectorOAuthController extends Controller
 
         $login = is_string($request->input('login')) ? trim($request->input('login')) : '';
         $password = is_string($request->input('password')) ? $request->input('password') : '';
-        $show = fn (string $error, int $status) => $this->page(['fields' => $fields, 'error' => $error, 'login' => mb_substr($login, 0, 191)], $status);
+        $show = fn (string $error, int $status) => $this->page($request, ['fields' => $fields, 'error' => $error, 'login' => mb_substr($login, 0, 191)], $status);
         if ($login === '' || $password === '' || mb_strlen($login) > 191 || mb_strlen($password) > 191) {
             return $show('মোবাইল নম্বর বা ইমেইল এবং পাসওয়ার্ড দিন।', 422);
         }
 
         $isEmail = str_contains($login, '@');
-        $limitKey = 'connector-login:' . hash('sha256', $isEmail ? mb_strtolower($login) : substr(preg_replace('/\D+/', '', $login), -10));
+        $audience = ConnectorAudience::of($request);
+        $limitKey = ($audience === ConnectorAudience::Admin ? 'connector-admin-login:' : 'connector-login:') . hash('sha256', $isEmail ? mb_strtolower($login) : substr(preg_replace('/\D+/', '', $login), -10));
         if (RateLimiter::tooManyAttempts($limitKey, self::MAX_WRONG_PASSWORDS)) {
             return $show('অনেকবার ভুল হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।', 429);
         }
 
-        $user = LoginAccountFinder::find($isEmail ? $login : null, $isEmail ? null : $login, $password, 'dropshipper');
+        $user = LoginAccountFinder::find($isEmail ? $login : null, $isEmail ? null : $login, $password, $audience->value);
+        if ($audience === ConnectorAudience::Admin) {
+            return $this->signInAdmin($request, $user, $password, $fields, $limitKey, $show);
+        }
         if (!$user || !Hash::check($password, (string) $user->password)) {
             RateLimiter::hit($limitKey, self::WRONG_PASSWORD_WINDOW);
             $this->logFailure($request, $user, 'Claude connector: wrong login', 'পাসওয়ার্ড ভুল');
 
             return $show('মোবাইল/ইমেইল বা পাসওয়ার্ড সঠিক নয়।', 401);
         }
-        if (!ConnectorAuthService::mayConnect($user)) {
+        if (!$audience->mayConnect($user)) {
             $this->logFailure($request, $user, 'Claude connector: account not allowed', 'অ্যাকাউন্ট চালু নেই');
 
             return $show($user->user_type === 'dropshipper'
@@ -141,10 +150,39 @@ class ConnectorOAuthController extends Controller
         }
 
         RateLimiter::clear($limitKey);
-        $code = $this->auth->issueCode($user, $fields['redirect_uri'], $fields['code_challenge']);
-        $this->logSuccess($request, $user);
+        $code = $this->auth->issueCode($user, $fields['redirect_uri'], $fields['code_challenge'], $audience);
+        $this->logSuccess($request, $user, 'claude_connector');
 
         return $this->backToClaude($fields, ['code' => $code]);
+    }
+
+    /**
+     * Password and authenticator code must both be right, and the account must be on the list. Every failure gives
+     * the same answer, so nobody can find out which part was wrong or who is on the list.
+     */
+    private function signInAdmin(Request $request, ?User $user, string $password, array $fields, string $limitKey, \Closure $show): Response
+    {
+        $code = is_string($request->input('otp')) ? $request->input('otp') : '';
+        $audience = ConnectorAudience::Admin;
+        $problem = match (true) {
+            !$user || !Hash::check($password, (string) $user->password) => 'wrong login',
+            !$audience->mayConnect($user) => 'account not on the list',
+            !ConnectorAdmin::where('user_id', $user->id)->first()?->useCode($code) => 'wrong code',
+            default => null,
+        };
+        if ($problem) {
+            RateLimiter::hit($limitKey, self::WRONG_PASSWORD_WINDOW);
+            ConnectorAdminLog::note($user?->id, 'sign-in refused', $problem, $request->ip());
+
+            return $show('তথ্য সঠিক নয়, অথবা এই অ্যাকাউন্টের অনুমতি নেই। কোডটি একবারই কাজ করে; নতুন কোড এলে আবার চেষ্টা করুন।', 401);
+        }
+
+        RateLimiter::clear($limitKey);
+        $answer = $this->auth->issueCode($user, $fields['redirect_uri'], $fields['code_challenge'], $audience);
+        ConnectorAdminLog::note($user->id, 'signed in', null, $request->ip());
+        $this->logSuccess($request, $user, 'claude_admin_connector');
+
+        return $this->backToClaude($fields, ['code' => $answer]);
     }
 
     /** POST /mcp/oauth/token */
@@ -160,8 +198,8 @@ class ConnectorOAuthController extends Controller
         }
 
         $keys = match ($value('grant_type')) {
-            'authorization_code' => $this->auth->exchangeCode($value('code'), $value('code_verifier'), $value('redirect_uri')),
-            'refresh_token' => $this->auth->refresh($value('refresh_token')),
+            'authorization_code' => $this->auth->exchangeCode($value('code'), $value('code_verifier'), $value('redirect_uri'), ConnectorAudience::of($request)),
+            'refresh_token' => $this->auth->refresh($value('refresh_token'), ConnectorAudience::of($request)),
             default => false,
         };
         if ($keys === false) {
@@ -177,7 +215,7 @@ class ConnectorOAuthController extends Controller
     public function revoke(Request $request): JsonResponse
     {
         if (is_string($request->input('token')) && $request->input('token') !== '') {
-            $this->auth->revokeToken($request->input('token'));
+            $this->auth->revokeToken($request->input('token'), ConnectorAudience::of($request));
         }
 
         return response()->json((object) [], 200, ['Cache-Control' => 'no-store']);
@@ -192,7 +230,7 @@ class ConnectorOAuthController extends Controller
             }
         }
         $ok = $request->input('client_id') === ConnectorAuthService::CLIENT_ID
-            && ConnectorAuthService::redirectAllowed($request->input('redirect_uri'))
+            && ConnectorAuthService::redirectAllowed($request->input('redirect_uri'), ConnectorAudience::of($request))
             && $request->input('response_type') === 'code'
             && $request->input('code_challenge_method') === 'S256'
             && preg_match('/^[A-Za-z0-9_-]{43}$/D', (string) $request->input('code_challenge'))
@@ -207,7 +245,7 @@ class ConnectorOAuthController extends Controller
         $resource = $request->input('resource');
 
         return $resource === null || $resource === ''
-            || (is_string($resource) && rtrim($resource, '/') === ConnectorAuthService::resourceUrl());
+            || (is_string($resource) && rtrim($resource, '/') === ConnectorAudience::of($request)->resourceUrl());
     }
 
     private function flowFields(Request $request): array
@@ -224,14 +262,17 @@ class ConnectorOAuthController extends Controller
         return redirect()->away($fields['redirect_uri'] . '?' . http_build_query($answer), 302, $this->pageHeaders());
     }
 
-    private function page(array $data, int $status = 200): Response
+    private function page(Request $request, array $data, int $status = 200): Response
     {
+        $audience = ConnectorAudience::of($request);
         $uri = $data['fields']['redirect_uri'] ?? null;
 
         return response()->view('connector.authorize', $data + [
             'fields' => [], 'problem' => null, 'error' => null, 'login' => '',
             'returnHost' => $uri ? parse_url($uri, PHP_URL_HOST) : null,
             'isLocal' => ConnectorAuthService::isLocalRedirect($uri),
+            'isAdmin' => $audience === ConnectorAudience::Admin,
+            'action' => $audience->resourceUrl() . '/oauth/authorize',
         ], $status, $this->pageHeaders());
     }
 
@@ -266,10 +307,10 @@ class ConnectorOAuthController extends Controller
         }
     }
 
-    private function logSuccess(Request $request, User $user): void
+    private function logSuccess(Request $request, User $user, string $type): void
     {
         try {
-            LoginSuccessLog::create(['user_id' => $user->id, 'user_type' => $user->user_type, 'role' => $user->role, 'login_type' => 'claude_connector',
+            LoginSuccessLog::create(['user_id' => $user->id, 'user_type' => $user->user_type, 'role' => $user->role, 'login_type' => $type,
                 'url' => $request->url(), 'method' => 'POST', 'ip_address' => $request->ip(), 'user_agent' => $request->userAgent(),
                 'logged_in_at' => now(), 'created_at' => now()]);
         } catch (\Throwable $e) {

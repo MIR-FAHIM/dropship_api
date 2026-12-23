@@ -984,8 +984,9 @@ Route::get('/getPostByType/{type}', [FeedPostController::class, 'index'])->witho
 // ==========================================
 // CLAUDE CONNECTOR: a dropshipper signs in and Claude can read (only read) products, their orders and wallet.
 // It has its own keys (ConnectorAuthService), so no website login token here. See docs/claude-connector.md.
+// mcp-admin is the same for admins on the server's list, with other tools and an extra code at sign-in.
 // ==========================================
-Route::prefix('mcp')->withoutMiddleware('token')->group(function () {
+$claudeConnector = function () {
     Route::match(['get', 'post', 'delete'], '/', [\App\Http\Controllers\McpController::class, 'handle']);
     Route::controller(\App\Http\Controllers\ConnectorOAuthController::class)->group(function () {
         Route::get('/.well-known/oauth-protected-resource', 'resourceMetadata');
@@ -999,11 +1000,16 @@ Route::prefix('mcp')->withoutMiddleware('token')->group(function () {
         Route::post('/oauth/token', 'token')->middleware('throttle:600,1,connector-token');
         Route::post('/oauth/revoke', 'revoke')->middleware('throttle:300,1,connector-revoke');
     });
-});
+};
+Route::prefix('mcp')->withoutMiddleware('token')->group($claudeConnector);
+Route::prefix('mcp-admin')->withoutMiddleware('token')->group($claudeConnector);
 
 // "Claude AI" page in the dropshipper panel (website login, not a Claude key)
 Route::get('/connector/claude', [\App\Http\Controllers\ConnectorConnectionController::class, 'show']);
 Route::delete('/connector/claude', [\App\Http\Controllers\ConnectorConnectionController::class, 'destroy']);
+// The same page in the admin panel, with the log of uses
+Route::get('/connector/claude-admin', [\App\Http\Controllers\ConnectorConnectionController::class, 'showAdmin'])->middleware('admin:accounts');
+Route::delete('/connector/claude-admin', [\App\Http\Controllers\ConnectorConnectionController::class, 'destroyAdmin'])->middleware('admin:accounts');
 
 // ==========================================
 // PARTNER EXTERNAL API (B2B E-COMMERCE CLIENT SITES)

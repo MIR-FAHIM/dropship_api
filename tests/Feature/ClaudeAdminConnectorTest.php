@@ -1,0 +1,440 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\CarrybeeInvoiceLine;
+use App\Models\Category;
+use App\Models\ConnectorAdmin;
+use App\Models\ConnectorAdminLog;
+use App\Models\ConnectorGrant;
+use App\Models\DeliveryAssignedInfo;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\OrderReturnPenalty;
+use App\Models\OrderStatus;
+use App\Models\Product;
+use App\Models\User;
+use App\Models\Vendor;
+use App\Models\WithdrawRequest;
+use App\Service\ApiTokenService;
+use App\Service\Connector\Totp;
+use Illuminate\Console\OutputStyle;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Testing\TestResponse;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Question\Question;
+use Tests\TestCase;
+
+/** Claude for admins: only listed admins with an authenticator code, own keys, read-only tools without private data. */
+class ClaudeAdminConnectorTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+    private const VERIFIER = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ-_.~';
+    private const PASSWORD = 'test-pass-1';
+    private const SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+    private User $boss;
+    private User $seller;
+    private User $quiet;
+    private Vendor $shop;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Http::preventStrayRequests();
+        Carbon::setTestNow('2026-12-23 06:00:00'); // 12:00 in Dhaka
+        foreach ([1 => 'Pending', 4 => 'Shipped', 7 => 'Cancelled', 8 => 'Returned', 9 => 'Completed', 10 => 'Delivered'] as $id => $name) {
+            OrderStatus::query()->whereKey($id)->exists() || OrderStatus::forceCreate(['id' => $id, 'name' => $name, 'type' => 'delivery', 'is_active' => true]);
+        }
+        $this->boss = $this->user('admin', ['role' => 'admin', 'phone' => '01711111111', 'email' => 'boss@example.test']);
+        ConnectorAdmin::create(['user_id' => $this->boss->id, 'totp_secret' => self::SECRET]);
+
+        $this->seller = $this->user('dropshipper', ['name' => 'Seller One', 'phone' => '01722222222', 'email' => 'seller@example.test']);
+        $this->quiet = $this->user('dropshipper', ['name' => 'Quiet Two', 'phone' => '01723232323', 'email' => 'quiet@example.test']);
+        $this->user('dropshipper', ['name' => 'Never Three', 'phone' => '01724242424']);
+        $this->shop = Vendor::create(['user_id' => $this->user('vendor', ['phone' => '01733333333'])->id, 'shop_name' => 'Pot Shop', 'whatsapp' => '01733333333', 'is_active' => true]);
+        $cooker = $this->product('Rice Cooker', 3);
+        $this->product('Old Lamp', 50);
+
+        $this->order($this->seller, 'ORD-NEW', $cooker, 1, now());
+        $this->order($this->seller, 'ORD-DONE', $cooker, 10, now()->subDay());
+        $this->order($this->seller, 'ORD-CANCEL', $cooker, 7, now());
+        $returned = $this->order($this->quiet, 'ORD-BACK', $cooker, 8, now()->subDays(45));
+        OrderReturnPenalty::create(['order_id' => $returned->id, 'amount' => 60]);
+        CarrybeeInvoiceLine::create(['account_key' => 'SECRETKEY', 'invoice_id' => 'INV1', 'consignment_id' => 'LOST1', 'line_type' => 'delivery', 'collected' => 500, 'total_fee' => 70, 'receivable_status' => 'pending']);
+        WithdrawRequest::create(['user_id' => $this->seller->id, 'amount' => 100, 'reserved_amount' => 100, 'status' => 'pending', 'payment_method' => 'bank']);
+    }
+
+    public function test_authenticator_codes_match_the_standard(): void
+    {
+        foreach ([59 => '287082', 1111111109 => '081804', 1234567890 => '005924', 20000000000 => '353130'] as $time => $code) {
+            $this->assertSame($code, Totp::code(self::SECRET, intdiv($time, 30)));
+        }
+        $this->assertMatchesRegularExpression('/^[A-Z2-7]{32}$/', Totp::newSecret());
+        $this->assertNotSame(Totp::newSecret(), Totp::newSecret());
+        $this->assertNotNull(Totp::matchingStep(self::SECRET, substr($this->otp(), 0, 3) . ' ' . substr($this->otp(), 3)));
+        $this->assertNull(Totp::matchingStep(self::SECRET, $this->otp(-2)));
+        $this->assertNull(Totp::matchingStep(self::SECRET, ''));
+    }
+
+    public function test_claude_finds_the_admin_sign_in_page(): void
+    {
+        $first = $this->postJson('/api/mcp-admin', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize'])->assertUnauthorized();
+        preg_match('/resource_metadata="([^"]+)"/', $first->headers->get('WWW-Authenticate'), $m);
+        $resource = $this->getJson($m[1])->assertOk()->json();
+        $this->assertSame(url('api/mcp-admin'), $resource['resource']);
+        $server = $this->getJson($resource['authorization_servers'][0] . '/.well-known/openid-configuration')->assertOk()->json();
+        foreach (['authorization_endpoint', 'token_endpoint', 'registration_endpoint'] as $key) {
+            $this->assertStringStartsWith(url('api/mcp-admin') . '/', $server[$key]);
+        }
+        $this->get('/api/mcp-admin/oauth/authorize?' . http_build_query($this->flow()))->assertOk()
+            ->assertSee('name="otp"', false)->assertSee('action="' . url('api/mcp-admin/oauth/authorize') . '"', false);
+        $this->get('/api/mcp/oauth/authorize?' . http_build_query($this->flow(['resource' => url('api/mcp')])))->assertOk()->assertDontSee('name="otp"', false);
+
+        // Only Claude itself: no programs on a computer, and not the other address.
+        $this->postJson('/api/mcp-admin/oauth/register', ['redirect_uris' => [self::CALLBACK]])->assertCreated();
+        $this->postJson('/api/mcp-admin/oauth/register', ['redirect_uris' => ['http://localhost:3118/callback']])->assertStatus(400);
+        $this->signIn('boss@example.test', $this->otp(), ['redirect_uri' => 'http://localhost:3118/callback'])->assertStatus(400);
+        $this->signIn('boss@example.test', $this->otp(), ['resource' => url('api/mcp')])->assertStatus(400);
+    }
+
+    public function test_password_code_and_list_are_all_needed_and_the_answer_never_says_which_is_missing(): void
+    {
+        $this->user('admin', ['role' => 'admin', 'email' => 'unlisted@example.test']);
+        $manager = $this->user('admin', ['user_type' => 'product manager', 'role' => 'product manager', 'email' => 'manager@example.test']);
+        $off = $this->user('admin', ['role' => 'admin', 'email' => 'off@example.test', 'banned' => 1]);
+        foreach ([$manager, $off, $this->seller] as $listed) {
+            ConnectorAdmin::create(['user_id' => $listed->id, 'totp_secret' => self::SECRET]);
+        }
+
+        $answers = [
+            $this->signIn('boss@example.test', $this->otp(), ['password' => 'wrong']),
+            $this->signIn('boss@example.test', ''),
+            $this->signIn('boss@example.test', '000000'),
+            $this->signIn('boss@example.test', $this->otp(-2)),
+            $this->signIn('nobody@example.test', $this->otp()),
+            $this->signIn('unlisted@example.test', $this->otp()),
+            $this->signIn('manager@example.test', $this->otp()),
+            $this->signIn('off@example.test', $this->otp()),
+            $this->signIn('seller@example.test', $this->otp()),
+        ];
+        $errors = array_map(function (TestResponse $r) {
+            preg_match('/<[^>]*role="alert"[^>]*>(.*?)<\//s', $r->assertStatus(401)->getContent(), $m);
+
+            return trim($m[1] ?? 'none');
+        }, $answers);
+        $this->assertCount(1, array_unique($errors));
+        $this->assertNotSame('none', $errors[0]);
+        $this->assertSame(0, ConnectorGrant::count());
+        $this->assertSame(9, ConnectorAdminLog::where('event', 'sign-in refused')->count());
+        $this->assertStringNotContainsString('wrong"', ConnectorAdminLog::pluck('detail')->implode(','));
+    }
+
+    public function test_a_code_works_once_and_too_many_tries_lock_the_login(): void
+    {
+        $otp = $this->otp();
+        $this->signIn('boss@example.test', $otp)->assertRedirect();
+        $this->signIn('boss@example.test', $otp)->assertStatus(401);
+        $this->signIn('boss@example.test', $this->otp(-1))->assertStatus(401); // older than the one used
+
+        for ($i = 0; $i < 6; $i++) {
+            $this->signIn('boss@example.test', '000000')->assertStatus(401);
+        }
+        Carbon::setTestNow(now()->addMinute());
+        $this->signIn('boss@example.test', $this->otp())->assertStatus(429);
+        Carbon::setTestNow(now()->addMinutes(16));
+        $this->signIn('boss@example.test', $this->otp())->assertRedirect();
+        $this->assertDatabaseHas('login_success_logs', ['user_id' => $this->boss->id, 'login_type' => 'claude_admin_connector']);
+    }
+
+    public function test_keys_of_one_address_never_work_on_the_other(): void
+    {
+        $keys = $this->keys();
+        $this->rpc($keys['access_token'], 'ping')->assertOk();
+        $this->postJson('/api/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'], ['Authorization' => "Bearer {$keys['access_token']}"])->assertUnauthorized();
+        $this->post('/api/mcp/oauth/token', ['grant_type' => 'refresh_token', 'client_id' => 'claude', 'refresh_token' => $keys['refresh_token']])->assertStatus(400);
+        $this->withHeader('Authorization', "Bearer {$keys['access_token']}")->getJson('/api/connector/claude-admin')->assertUnauthorized();
+
+        // A dropshipper's key and sign-in code on the admin address.
+        parse_str(parse_url($this->post('/api/mcp/oauth/authorize', $this->flow(['resource' => url('api/mcp')]) + ['login' => 'seller@example.test', 'password' => self::PASSWORD])
+            ->assertRedirect()->headers->get('Location'), PHP_URL_QUERY), $query);
+        $this->exchange($query['code'])->assertStatus(400);
+        $theirs = $this->post('/api/mcp/oauth/token', ['grant_type' => 'authorization_code', 'client_id' => 'claude', 'code' => $query['code'], 'code_verifier' => self::VERIFIER,
+            'redirect_uri' => self::CALLBACK, 'resource' => url('api/mcp')])->assertOk()->json();
+        $this->rpc($theirs['access_token'], 'ping')->assertUnauthorized();
+        $this->renew($theirs['refresh_token'])->assertStatus(400);
+        $this->post('/api/mcp-admin/oauth/revoke', ['token' => $theirs['access_token']]);
+        $this->postJson('/api/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'], ['Authorization' => "Bearer {$theirs['access_token']}"])->assertOk();
+    }
+
+    public function test_the_connection_ends_when_the_account_is_not_allowed_any_more(): void
+    {
+        $ends = function (\Closure $change, \Closure $undo) {
+            $keys = $this->keys();
+            $this->rpc($keys['access_token'], 'ping')->assertOk();
+            $change();
+            $this->rpc($keys['access_token'], 'ping')->assertUnauthorized();
+            $this->renew($keys['refresh_token'])->assertStatus(400);
+            $undo();
+            Carbon::setTestNow(now()->addMinutes(2));
+        };
+        $ends(fn () => $this->boss->update(['role' => 'product manager', 'user_type' => 'product manager']), fn () => $this->boss->update(['role' => 'admin', 'user_type' => 'admin']));
+        $ends(fn () => $this->boss->update(['banned' => 1]), fn () => $this->boss->update(['banned' => 0]));
+        $ends(fn () => $this->boss->update(['password' => Hash::make('new-pass-9')]), fn () => $this->boss->update(['password' => Hash::make(self::PASSWORD)]));
+        $ends(fn () => $this->artisan('connector:admin-remove', ['account' => 'boss@example.test'])->assertSuccessful(),
+            fn () => ConnectorAdmin::create(['user_id' => $this->boss->id, 'totp_secret' => self::SECRET]));
+
+        // Even with daily use a new sign-in is needed after 90 days, and after 14 days without use.
+        $keys = $this->keys();
+        for ($day = 0; $day < 88; $day += 11) {
+            Carbon::setTestNow(now()->addDays(11));
+            $keys = $this->renew($keys['refresh_token'])->assertOk()->json();
+        }
+        Carbon::setTestNow(now()->addDays(3));
+        $this->renew($keys['refresh_token'])->assertStatus(400);
+        $keys = $this->keys();
+        Carbon::setTestNow(now()->addDays(15));
+        $this->renew($keys['refresh_token'])->assertStatus(400);
+    }
+
+    public function test_the_server_command_adds_only_admins_and_only_after_a_right_code(): void
+    {
+        ConnectorAdmin::query()->delete();
+        $this->signIn('boss@example.test', $this->otp())->assertStatus(401); // empty list = nobody
+        $this->artisan('connector:admin-add', ['account' => 'seller@example.test'])->assertFailed();
+        $this->artisan('connector:admin-add', ['account' => 'nobody@example.test'])->assertFailed();
+        $this->artisan('connector:admin-add', ['account' => 'boss@example.test'])->expectsQuestion('3. Type the 6-digit code the app shows now', 'abc')->assertFailed();
+        $this->assertSame(0, ConnectorAdmin::count());
+        $this->artisan('connector:admin-remove', ['account' => 'boss@example.test'])->assertFailed();
+
+        // The whole way: read the key from the screen, answer with its code.
+        $old = ConnectorAdmin::create(['user_id' => $this->boss->id, 'totp_secret' => self::SECRET]);
+        $key = $this->keys()['access_token'];
+        $screen = new BufferedOutput();
+        $console = new class(new ArrayInput([]), $screen) extends OutputStyle {
+            public string $secret = '';
+
+            public function __construct($input, private BufferedOutput $screen)
+            {
+                parent::__construct($input, $screen);
+            }
+
+            public function askQuestion(Question $question): mixed
+            {
+                preg_match('/Key: ([A-Z2-7 ]+)\./', $this->screen->fetch(), $m);
+                $this->secret = str_replace(' ', '', $m[1]);
+
+                return Totp::code($this->secret, Totp::currentStep());
+            }
+        };
+        $this->assertSame(0, Artisan::call('connector:admin-add', ['account' => (string) $this->boss->id], $console));
+        $this->assertStringContainsString(url('api/mcp-admin'), $screen->fetch());
+        $this->assertSame($console->secret, $old->fresh()->totp_secret);
+        $this->rpc($key, 'ping')->assertUnauthorized(); // a new authenticator key ends old connections
+        $this->signIn('boss@example.test', $this->otp())->assertStatus(401);
+        $this->signIn('boss@example.test', Totp::code($console->secret, Totp::currentStep()))->assertRedirect();
+        $old->delete();
+
+        // The secret is encrypted in the table and never part of a model's JSON.
+        $row = ConnectorAdmin::create(['user_id' => $this->boss->id, 'totp_secret' => self::SECRET]);
+        $this->assertStringNotContainsString(self::SECRET, DB::table('connector_admins')->value('totp_secret'));
+        $this->assertStringNotContainsString(self::SECRET, $row->toJson());
+    }
+
+    public function test_every_tool_only_reads_and_shows_no_private_data(): void
+    {
+        $key = $this->keys()['access_token'];
+        $tools = $this->rpc($key, 'tools/list')->assertOk()->json('result.tools');
+        $this->assertCount(9, $tools);
+        $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month']];
+        $writes = [];
+        DB::listen(function ($q) use (&$writes) {
+            if (!preg_match('/^\s*(select|pragma)/i', $q->sql)) {
+                $writes[] = $q->sql;
+            }
+        });
+        foreach ($tools as $tool) {
+            $this->assertTrue($tool['annotations']['readOnlyHint']);
+            $text = json_encode($this->tool($key, $tool['name'], $args[$tool['name']] ?? []), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            foreach (['BUYERNAME', '01788888888', 'HOUSE 5', '0171111', '0172', '0173', '@example.test', 'SECRETKEY', 'TRX99', 'STAFFNOTE', 'owe'] as $private) {
+                $this->assertStringNotContainsString($private, $text, "{$tool['name']} shows {$private}");
+            }
+        }
+        // The only thing written is the log of uses (and when the key was last used).
+        $this->assertSame([], array_values(array_filter($writes, fn ($sql) => !preg_match('/connector_admin_logs|connector_grants|"cache"|"cache_locks"/', $sql))));
+    }
+
+    public function test_summary_orders_and_dropshippers(): void
+    {
+        $key = $this->keys()['access_token'];
+        $today = $this->tool($key, 'business_summary');
+        $this->assertSame(['from' => '2026-12-23', 'to' => '2026-12-23'], $today['period']);
+        $this->assertEquals(['placed' => 2, 'cancelled' => 1, 'sales_without_cancelled' => 1130], $today['orders']);
+        $this->assertEquals(['Pending' => 1, 'Cancelled' => 1], $today['current_status_of_these_orders']);
+        $this->assertEquals(['from' => '2026-12-22', 'to' => '2026-12-22', 'placed' => 1, 'cancelled' => 0, 'sales_without_cancelled' => 1130], $today['period_before']);
+        $this->assertSame(1, $today['waiting_for_the_admin_now']['withdraw_requests']);
+
+        $orders = $this->tool($key, 'list_orders', ['from' => '2026-12-22', 'to' => '2026-12-22']);
+        $this->assertSame(['ORD-DONE'], array_column($orders['orders'], 'order_number'));
+        $this->assertSame('Pot Shop', $orders['orders'][0]['vendor']['name']);
+        $this->assertSame(1, $this->tool($key, 'list_orders', ['status' => 'returned'])['total_found']);
+        $this->assertSame(1, $this->tool($key, 'list_orders', ['dropshipper_id' => $this->quiet->id])['total_found']);
+        $this->assertSame(4, $this->tool($key, 'list_orders', ['vendor_id' => $this->shop->id])['total_found']);
+        $this->assertSame(0, $this->tool($key, 'list_orders', ['search' => '%'])['total_found']);
+        $this->assertStringContainsString('Pending', $this->toolError($key, 'list_orders', ['status' => 'nope']));
+        $this->toolError($key, 'list_orders', ['from' => 'yesterday']);
+        $this->toolError($key, 'get_order', ['order_number' => 'ORD-X']);
+
+        $money = $this->tool($key, 'get_order', ['order_number' => 'ORD-DONE'])['money'];
+        $this->assertEquals(333, $money['admin_will_give_to_vendor']);
+        $this->assertEquals(0, $money['vendor_will_give_to_admin']);
+
+        $this->assertSame(['Quiet Two'], array_column($this->tool($key, 'list_dropshippers', ['group' => 'stopped_ordering'])['dropshippers'], 'name'));
+        $this->assertSame(['Never Three'], array_column($this->tool($key, 'list_dropshippers', ['group' => 'never_ordered'])['dropshippers'], 'name'));
+        $top = $this->tool($key, 'list_dropshippers', ['from' => '2026-12-22'])['dropshippers'][0];
+        $this->assertSame(['Seller One', 2, 3], [$top['name'], $top['orders_in_period_without_cancelled'], $top['orders_ever']]);
+    }
+
+    public function test_products_money_and_carrybee(): void
+    {
+        $key = $this->keys()['access_token'];
+        $products = $this->tool($key, 'list_products');
+        $this->assertSame(['Rice Cooker', 'Old Lamp'], array_column($products['products'], 'name'));
+        $this->assertSame([2, 0], array_column($products['products'], 'pieces_sold')); // cancelled and old ones left out
+        $this->assertSame(['from' => '2026-11-24', 'to' => '2026-12-23'], $products['pieces_sold_in']);
+        $this->assertSame(['Rice Cooker'], array_column($this->tool($key, 'list_products', ['stock_below' => 5])['products'], 'name'));
+
+        $problems = $this->tool($key, 'carrybee_problems');
+        $this->assertSame([['order_number' => 'ORD-BACK', 'amount' => 60]], $problems['return_charges_without_a_payer']['latest']);
+        $this->assertSame('LOST1', $problems['invoice_lines_without_an_order']['latest'][0]['tracking_id']);
+
+        // The same numbers as the admin panel's own pages.
+        $board = app(\App\Service\AdminMoneyBoardService::class)->cached();
+        $settle = $this->tool($key, 'money_to_settle');
+        $this->assertEquals($board['owes']['admin_owes'], $settle['admin_will_give']);
+        $this->assertSame(count($board['owes']['admin_owes_vendors']), $settle['admin_will_give_to_vendors']['count']);
+        $cash = app(\App\Service\CashflowReportService::class)->build('2026-12-01', '2026-12-23');
+        $flow = $this->tool($key, 'cash_flow');
+        $this->assertSame(['from' => '2026-12-01', 'to' => '2026-12-23'], $flow['period']);
+        $this->assertEquals($cash['summary']['cash_in'], $flow['cash_in']);
+        $this->assertEquals($cash['summary']['closing_balance'], $flow['balance_at_end']);
+    }
+
+    public function test_the_panel_page_shows_the_log_and_disconnects_and_is_for_admins_only(): void
+    {
+        $key = $this->keys()['access_token'];
+        $this->tool($key, 'list_orders', ['search' => 'cooker']);
+
+        foreach ([$this->seller, $this->user('product manager', ['role' => 'product manager'])] as $no) {
+            $this->panel($no)->getJson('/api/connector/claude-admin')->assertForbidden();
+            $this->panel($no)->deleteJson('/api/connector/claude-admin')->assertForbidden();
+        }
+        $page = $this->panel($this->boss)->getJson('/api/connector/claude-admin')->assertOk()
+            ->assertJsonPath('data.connected', true)->assertJsonPath('data.can_connect', true)->assertJsonPath('data.address', url('api/mcp-admin'));
+        $this->assertSame(['looked up', 'connected', 'signed in'], array_column($page->json('data.log'), 'event'));
+        $this->assertSame('list_orders {"search":"cooker"}', $page->json('data.log.0.detail'));
+        $this->assertStringNotContainsString(self::SECRET, $page->getContent());
+
+        $this->panel($this->boss)->deleteJson('/api/connector/claude-admin')->assertOk()->assertJsonPath('data.connected', false);
+        $this->rpc($key, 'ping')->assertUnauthorized();
+        $this->panel($this->user('admin', ['role' => 'admin']))->getJson('/api/connector/claude-admin')->assertOk()->assertJsonPath('data.can_connect', false);
+    }
+
+    // --- helpers ---
+
+    private function user(string $type, array $extra = []): User
+    {
+        return User::factory()->create($extra + ['user_type' => $type, 'role' => $type, 'banned' => 0, 'password' => Hash::make(self::PASSWORD)]);
+    }
+
+    private function product(string $name, int $stock): Product
+    {
+        $category = Category::firstOrCreate(['slug' => 'home'], ['name' => 'Home']);
+
+        return Product::create(['name' => $name, 'slug' => str($name)->slug(), 'vendor_id' => $this->shop->id, 'category_id' => $category->id,
+            'unit_price' => 333, 'admin_price' => 400, 'approved' => 1, 'published' => 1, 'current_stock' => $stock]);
+    }
+
+    private function order(User $user, string $number, Product $product, int $status, $at): Order
+    {
+        $order = Order::create(['user_id' => $user->id, 'vendor_id' => $this->shop->id, 'order_number' => $number, 'status' => $status, 'payment_status' => 'unpaid',
+            'customer_name' => 'BUYERNAME', 'customer_phone' => '01788888888', 'shipping_address' => 'HOUSE 5', 'district' => 'Khulna', 'subtotal' => 1000,
+            'shipping_fee' => 130, 'discount' => 0, 'total' => 1130, 'remaining_cod' => 1130, 'reseller_profit' => 589, 'advance_trx_id' => 'TRX99', 'admin_note' => 'STAFFNOTE']);
+        OrderItem::create(['order_id' => $order->id, 'product_id' => $product->id, 'shop_id' => $this->shop->id, 'product_name' => $product->name,
+            'qty' => 1, 'unit_price' => 333, 'admin_price' => 400, 'reseller_price' => 1000, 'line_total' => 1000]);
+        DeliveryAssignedInfo::create(['order_id' => $order->id, 'recipient_name' => 'BUYERNAME', 'recipient_phone' => '01788888888', 'recipient_address' => 'HOUSE 5',
+            'consignment_id' => "CB-{$number}", 'collectable_amount' => 1130, 'courier_stage' => 'order.assigned-for-delivery', 'courier_stage_at' => now()]);
+        DB::table('orders')->where('id', $order->id)->update(['created_at' => $at]);
+
+        return $order;
+    }
+
+    private function otp(int $steps = 0): string
+    {
+        return Totp::code(self::SECRET, Totp::currentStep() + $steps);
+    }
+
+    private function flow(array $change = []): array
+    {
+        return array_merge(['client_id' => 'claude', 'redirect_uri' => self::CALLBACK, 'response_type' => 'code', 'code_challenge_method' => 'S256', 'state' => 'S1',
+            'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', self::VERIFIER, true)), '+/', '-_'), '='), 'resource' => url('api/mcp-admin')], $change);
+    }
+
+    private function signIn(string $login, string $otp, array $change = []): TestResponse
+    {
+        return $this->withServerVariables(['REMOTE_ADDR' => '10.0.' . random_int(0, 255) . '.' . random_int(1, 254)])
+            ->post('/api/mcp-admin/oauth/authorize', $this->flow($change) + ['login' => $login, 'password' => self::PASSWORD, 'otp' => $otp]);
+    }
+
+    private function exchange(string $code): TestResponse
+    {
+        return $this->post('/api/mcp-admin/oauth/token', ['grant_type' => 'authorization_code', 'client_id' => 'claude', 'code' => $code,
+            'code_verifier' => self::VERIFIER, 'redirect_uri' => self::CALLBACK, 'resource' => url('api/mcp-admin')]);
+    }
+
+    private function renew(string $token): TestResponse
+    {
+        return $this->post('/api/mcp-admin/oauth/token', ['grant_type' => 'refresh_token', 'client_id' => 'claude', 'refresh_token' => $token]);
+    }
+
+    private function keys(): array
+    {
+        parse_str(parse_url($this->signIn('boss@example.test', $this->otp())->assertRedirect()->headers->get('Location'), PHP_URL_QUERY), $query);
+
+        return $this->exchange($query['code'])->assertOk()->json();
+    }
+
+    private function panel(User $user): static
+    {
+        return $this->withHeader('Authorization', 'Bearer ' . ApiTokenService::create($user)['plain']);
+    }
+
+    private function rpc(string $key, string $method, array $params = []): TestResponse
+    {
+        return $this->postJson('/api/mcp-admin', ['jsonrpc' => '2.0', 'id' => 7, 'method' => $method, 'params' => $params], ['Authorization' => "Bearer {$key}"]);
+    }
+
+    private function tool(string $key, string $name, array $args = []): array
+    {
+        $result = $this->rpc($key, 'tools/call', ['name' => $name, 'arguments' => $args])->assertOk()->json('result');
+        $this->assertFalse($result['isError'], $name . ': ' . $result['content'][0]['text']);
+
+        return json_decode($result['content'][0]['text'], true);
+    }
+
+    private function toolError(string $key, string $name, array $args): string
+    {
+        $result = $this->rpc($key, 'tools/call', ['name' => $name, 'arguments' => $args])->assertOk()->json('result');
+        $this->assertTrue($result['isError']);
+
+        return $result['content'][0]['text'];
+    }
+}

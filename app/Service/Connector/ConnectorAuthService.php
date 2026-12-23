@@ -2,6 +2,7 @@
 
 namespace App\Service\Connector;
 
+use App\Models\ConnectorAdminLog;
 use App\Models\ConnectorGrant;
 use App\Models\User;
 use App\Service\ActivityEventService;
@@ -11,7 +12,8 @@ use Illuminate\Support\Str;
 
 /**
  * Sign-in for the Claude connector (OAuth 2.1, code + PKCE). The keys are separate from the website's
- * login tokens: they only open /api/mcp, which only reads. Only hashes are stored.
+ * login tokens: they only open the connector address they were made for (ConnectorAudience), which only reads.
+ * Only hashes are stored.
  */
 class ConnectorAuthService
 {
@@ -20,7 +22,6 @@ class ConnectorAuthService
     public const ACCESS_SECONDS = 3600;
 
     private const CODE_MINUTES = 5;
-    private const REFRESH_DAYS = 90;
 
     /** If Claude lost our answer it may send the same refresh key again this soon; later it counts as stolen. */
     private const RETRY_SECONDS = 60;
@@ -34,15 +35,10 @@ class ConnectorAuthService
     {
     }
 
-    public static function resourceUrl(): string
+    /** Claude's own callback, or (dropshippers only) a program on the user's own computer. Nothing else gets a code. */
+    public static function redirectAllowed(?string $uri, ConnectorAudience $audience): bool
     {
-        return url('api/mcp');
-    }
-
-    /** Claude's own callback, or a program on the user's own computer (Claude Code). Nothing else gets a code. */
-    public static function redirectAllowed(?string $uri): bool
-    {
-        return in_array($uri, self::CLAUDE_CALLBACKS, true) || self::isLocalRedirect($uri);
+        return in_array($uri, self::CLAUDE_CALLBACKS, true) || ($audience === ConnectorAudience::Dropshipper && self::isLocalRedirect($uri));
     }
 
     public static function isLocalRedirect(?string $uri): bool
@@ -50,12 +46,7 @@ class ConnectorAuthService
         return (bool) preg_match('#^http://(localhost|127\.0\.0\.1)(:\d{1,5})?/(oauth/)?callback$#D', (string) $uri);
     }
 
-    public static function mayConnect(?User $user): bool
-    {
-        return $user && $user->user_type === 'dropshipper' && $user->banned === 0;
-    }
-
-    public function issueCode(User $user, string $redirectUri, string $challenge): string
+    public function issueCode(User $user, string $redirectUri, string $challenge, ConnectorAudience $audience): string
     {
         // Old sign-ins that were never finished or have run out.
         ConnectorGrant::where('user_id', $user->id)->where(fn ($q) => $q
@@ -65,6 +56,7 @@ class ConnectorAuthService
         $code = 'rbc_code_' . Str::random(48);
         ConnectorGrant::create([
             'user_id' => $user->id,
+            'audience' => $audience,
             'password_mark' => self::passwordMark($user),
             'redirect_uri' => $redirectUri,
             'code_challenge' => $challenge,
@@ -76,11 +68,11 @@ class ConnectorAuthService
     }
 
     /** @return array<string, mixed>|null the keys, or null when the code is wrong, used or too old */
-    public function exchangeCode(string $code, string $verifier, string $redirectUri): ?array
+    public function exchangeCode(string $code, string $verifier, string $redirectUri, ConnectorAudience $audience): ?array
     {
         $connected = null;
-        $keys = DB::transaction(function () use ($code, $verifier, $redirectUri, &$connected) {
-            $grant = ConnectorGrant::where('code_hash', hash('sha256', $code))->lockForUpdate()->first();
+        $keys = DB::transaction(function () use ($code, $verifier, $redirectUri, $audience, &$connected) {
+            $grant = ConnectorGrant::where('audience', $audience)->where('code_hash', hash('sha256', $code))->lockForUpdate()->first();
             if (!$grant || $grant->revoked_at) {
                 return null;
             }
@@ -102,18 +94,21 @@ class ConnectorAuthService
             return $this->newKeys($grant);
         });
         if ($keys && $connected) {
-            $this->activity->record($connected, 'claude.connected');
+            $audience === ConnectorAudience::Admin
+                ? ConnectorAdminLog::note($connected->id, 'connected')
+                : $this->activity->record($connected, 'claude.connected');
         }
 
         return $keys;
     }
 
     /** @return array<string, mixed>|null */
-    public function refresh(string $refreshToken): ?array
+    public function refresh(string $refreshToken, ConnectorAudience $audience): ?array
     {
-        return DB::transaction(function () use ($refreshToken) {
+        return DB::transaction(function () use ($refreshToken, $audience) {
             $hash = hash('sha256', $refreshToken);
-            $grant = ConnectorGrant::where('refresh_hash', $hash)->orWhere('previous_refresh_hash', $hash)->lockForUpdate()->first();
+            $grant = ConnectorGrant::where('audience', $audience)
+                ->where(fn ($q) => $q->where('refresh_hash', $hash)->orWhere('previous_refresh_hash', $hash))->lockForUpdate()->first();
             if (!$grant || $grant->revoked_at || !$grant->refresh_expires_at || $grant->refresh_expires_at->isPast() || !$this->stillValid($grant)) {
                 return null;
             }
@@ -128,12 +123,12 @@ class ConnectorAuthService
     }
 
     /** The connected dropshipper's grant, or null when the key no longer works. */
-    public function resolve(?string $accessToken): ?ConnectorGrant
+    public function resolve(?string $accessToken, ConnectorAudience $audience): ?ConnectorGrant
     {
         if (!$accessToken) {
             return null;
         }
-        $grant = ConnectorGrant::with('user')->where('access_hash', hash('sha256', $accessToken))->first();
+        $grant = ConnectorGrant::with('user')->where('audience', $audience)->where('access_hash', hash('sha256', $accessToken))->first();
         if (!$grant || $grant->revoked_at || $grant->access_expires_at->isPast() || !$this->stillValid($grant)) {
             return null;
         }
@@ -145,29 +140,32 @@ class ConnectorAuthService
     }
 
     /** Claude closed the connection from its side. The panel's own button is logged by the panel. */
-    public function revokeToken(string $token): void
+    public function revokeToken(string $token, ConnectorAudience $audience): void
     {
         $hash = hash('sha256', $token);
-        $grant = ConnectorGrant::where('access_hash', $hash)->orWhere('refresh_hash', $hash)->first();
+        $grant = ConnectorGrant::where('audience', $audience)
+            ->where(fn ($q) => $q->where('access_hash', $hash)->orWhere('refresh_hash', $hash))->first();
         if ($grant && !$grant->revoked_at) {
             $this->revoke($grant);
-            if ($grant->user) {
+            if ($audience === ConnectorAudience::Admin) {
+                ConnectorAdminLog::note($grant->user_id, 'disconnected', 'From Claude');
+            } elseif ($grant->user) {
                 $this->activity->record($grant->user, 'claude.disconnect', 'Claude থেকে');
             }
         }
     }
 
     /** Connections that still work for this account (one per Claude app they signed in from). */
-    public function activeGrants(User $user): Collection
+    public function activeGrants(User $user, ConnectorAudience $audience): Collection
     {
-        return ConnectorGrant::with('user')->where('user_id', $user->id)->whereNull('revoked_at')->whereNotNull('code_used_at')
+        return ConnectorGrant::with('user')->where('audience', $audience)->where('user_id', $user->id)->whereNull('revoked_at')->whereNotNull('code_used_at')
             ->where('refresh_expires_at', '>', now())->get()->filter(fn (ConnectorGrant $grant) => $this->stillValid($grant))->values();
     }
 
     /** Closes every connection of this account, also a sign-in that is only half finished. */
-    public function disconnect(User $user): void
+    public function disconnect(User $user, ConnectorAudience $audience): void
     {
-        ConnectorGrant::where('user_id', $user->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
+        ConnectorGrant::where('audience', $audience)->where('user_id', $user->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
     }
 
     private function revoke(ConnectorGrant $grant): void
@@ -175,10 +173,15 @@ class ConnectorAuthService
         $grant->forceFill(['revoked_at' => now()])->save();
     }
 
-    /** Account still active, still a dropshipper, and the password was not changed since connecting. */
+    /** Account still allowed, the password was not changed since connecting, and an admin sign-in is not too old. */
     private function stillValid(ConnectorGrant $grant): bool
     {
-        return self::mayConnect($grant->user) && hash_equals($grant->password_mark, self::passwordMark($grant->user));
+        $maxDays = $grant->audience->maxDays();
+        if ($maxDays && $grant->code_used_at?->lt(now()->subDays($maxDays))) {
+            return false;
+        }
+
+        return $grant->audience->mayConnect($grant->user) && hash_equals($grant->password_mark, self::passwordMark($grant->user));
     }
 
     private static function passwordMark(User $user): string
@@ -196,7 +199,7 @@ class ConnectorAuthService
             'previous_refresh_hash' => $grant->refresh_hash,
             'refresh_hash' => hash('sha256', $refresh),
             'refreshed_at' => now(),
-            'refresh_expires_at' => now()->addDays(self::REFRESH_DAYS),
+            'refresh_expires_at' => now()->addDays($grant->audience->idleDays()),
         ])->save();
 
         return [
