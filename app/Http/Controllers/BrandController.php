@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Brand;
+use App\Service\ProductEditAccess;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -31,6 +32,12 @@ class BrandController extends Controller
      */
     public function createBrand(Request $request)
     {
+        // Suppliers add brands from the supplier panel too.
+        $user = $request->attributes->get('api_user') ?? $request->user();
+        if (!ProductEditAccess::isAdmin($user) && !ProductEditAccess::activeVendorId($user)) {
+            return $this->failed('You are not allowed to add brands', null, 403);
+        }
+
         try {
             $validated = $request->validate([
                 'name' => ['nullable', 'string', 'max:255'],
@@ -129,13 +136,25 @@ class BrandController extends Controller
     /**
      * DELETE /brands/delete/{id}
      */
-    public function deleteBrand($id)
+    public function deleteBrand(Request $request, $id)
     {
         try {
+            $user = $request->attributes->get('api_user') ?? $request->user();
+            $isAdmin = ProductEditAccess::isAdmin($user);
+            $ownVendorId = $isAdmin ? null : ProductEditAccess::activeVendorId($user);
+            if (!$isAdmin && !$ownVendorId) {
+                return $this->failed('You are not allowed to delete brands', null, 403);
+            }
+
             $brand = Brand::find($id);
 
             if (!$brand) {
                 return $this->failed('Brand not found', null, 404);
+            }
+
+            // Brands are shared: a supplier may not remove one that another supplier's products use.
+            if ($ownVendorId && $brand->products()->where(fn ($q) => $q->where('vendor_id', '!=', $ownVendorId)->orWhereNull('vendor_id'))->exists()) {
+                return $this->failed('এই ব্র্যান্ডটি অন্য সাপ্লায়ারের পণ্যেও ব্যবহার হচ্ছে, তাই মুছে ফেলা যাবে না।', null, 403);
             }
 
             // If you want to prevent deleting brands that still have products:

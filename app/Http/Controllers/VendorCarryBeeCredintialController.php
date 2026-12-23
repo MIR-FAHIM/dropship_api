@@ -44,7 +44,7 @@ class VendorCarryBeeCredintialController extends Controller
 
             $credential = VendorCarryBeeCredintial::create($validated);
 
-            return $this->success('Credential added successfully', $credential->load('vendor', 'createdBy'), 201);
+            return $this->success('Credential added successfully', $credential->load('vendor', 'createdBy')->makeVisible(VendorCarryBeeCredintial::KEYS), 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->failed('Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
@@ -68,7 +68,7 @@ class VendorCarryBeeCredintialController extends Controller
                 $query->where('is_active', filter_var($request->is_active, FILTER_VALIDATE_BOOLEAN));
             }
 
-            return $this->success('Credentials fetched successfully', $query->latest()->get());
+            return $this->success('Credentials fetched successfully', $query->latest()->get()->makeVisible(VendorCarryBeeCredintial::KEYS));
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
@@ -86,7 +86,7 @@ class VendorCarryBeeCredintialController extends Controller
                 return $this->failed('Credential not found', null, 404);
             }
 
-            return $this->success('Credential fetched successfully', $credential);
+            return $this->success('Credential fetched successfully', $credential->makeVisible(VendorCarryBeeCredintial::KEYS));
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
@@ -116,7 +116,7 @@ class VendorCarryBeeCredintialController extends Controller
 
             $credential->fill($validated)->save();
 
-            return $this->success('Credential updated successfully', $credential->load('vendor', 'createdBy'));
+            return $this->success('Credential updated successfully', $credential->load('vendor', 'createdBy')->makeVisible(VendorCarryBeeCredintial::KEYS));
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->failed('Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {

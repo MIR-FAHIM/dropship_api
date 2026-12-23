@@ -8,6 +8,8 @@ use App\Models\SettlementInvoice;
 use App\Models\ResellerTransaction;
 use App\Models\Vendor;
 use App\Models\User;
+use App\Service\ProductEditAccess;
+use App\Service\RecordAccess;
 use App\Service\CompanyTransactionService;
 use App\Service\MuthobartaSmsService;
 use App\Service\NotificationService;
@@ -530,15 +532,24 @@ class OrderSettlementController extends Controller
     /**
      * GET /order-settlements/orders/{orderId}/breakdown
      */
-    public function getOrderBreakdown($orderId)
+    public function getOrderBreakdown(Request $request, $orderId)
     {
         try {
             $order = Order::find($orderId);
             if (!$order) {
                 return $this->failed('Order not found', null, 404);
             }
+            if (!RecordAccess::suppliesOrder($request, $order)) {
+                return RecordAccess::denied('You are not allowed to view this order');
+            }
 
             $breakdown = $this->accountingService->calculateOrderStakeBreakdown($order);
+            if (!RecordAccess::isAdmin($request)) {
+                // The supplier's own part: not the dropshipper's or the platform's profit.
+                $breakdown = \Illuminate\Support\Arr::only($breakdown, ['order_id', 'order_number', 'status', 'vendor_id', 'vendor_name',
+                    'has_own_delivery_account', 'courier_account_owner', 'consignment_id', 'courier', 'supplier']);
+            }
+
             return $this->success('Order financial breakdown fetched successfully', $breakdown);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
@@ -625,35 +636,20 @@ class OrderSettlementController extends Controller
     public function listVendorInvoices(Request $request)
     {
         try {
+            // Suppliers see their own shop's invoices, whichever vendor_id is sent; admins see all.
+            $ownVendorId = RecordAccess::isAdmin($request) ? null : ProductEditAccess::activeVendorId(RecordAccess::user($request));
+            if (!RecordAccess::isAdmin($request) && (!$ownVendorId || ($request->filled('vendor_id') && (int) $request->vendor_id !== $ownVendorId))) {
+                return RecordAccess::denied('You can only view your own invoices');
+            }
+
             // Vendor invoices only: dropshipper payout invoices share this table.
             $query = SettlementInvoice::with(['vendor', 'creator', 'payer', 'approver', 'rejecter'])
                 ->where('type', '!=', SettlementInvoice::TYPE_DROPSHIPPER_PAYOUT)
                 ->orderByDesc('id');
 
-            $user = $request->attributes->get('api_user') ?? $request->user();
-            $resolvedVendorId = null;
-
-            if ($request->filled('vendor_id')) {
-                $resolvedVendorId = (int) $request->vendor_id;
-            } elseif ($user && ($user->user_type === 'vendor' || $user->role === 'vendor' || $user->role === 'seller' || $user->user_type === 'seller')) {
-                $vendor = Vendor::where('user_id', $user->id)->first();
-                if (!$vendor && !empty($user->vendor_id)) {
-                    $vendor = Vendor::find($user->vendor_id);
-                }
-                if ($vendor) {
-                    $resolvedVendorId = (int) $vendor->id;
-                }
-            }
-
-            if ($resolvedVendorId) {
-                $query->where('vendor_id', $resolvedVendorId);
-            } elseif ($user && ($user->user_type === 'vendor' || $user->role === 'vendor')) {
-                return $this->success('Vendor settlement invoices fetched successfully', [
-                    'data' => [],
-                    'total' => 0,
-                    'current_page' => 1,
-                    'last_page' => 1,
-                ]);
+            $vendorId = $ownVendorId ?? ($request->filled('vendor_id') ? (int) $request->vendor_id : null);
+            if ($vendorId) {
+                $query->where('vendor_id', $vendorId);
             }
 
             if ($request->filled('status')) {
@@ -693,16 +689,8 @@ class OrderSettlementController extends Controller
             if (!$invoice) {
                 return $this->failed('Settlement invoice not found', null, 404);
             }
-
-            $user = $request->attributes->get('api_user') ?? $request->user();
-            if ($user && ($user->user_type === 'vendor' || $user->role === 'vendor')) {
-                $vendor = Vendor::where('user_id', $user->id)->first();
-                if (!$vendor && !empty($user->vendor_id)) {
-                    $vendor = Vendor::find($user->vendor_id);
-                }
-                if ($vendor && (int) $invoice->vendor_id !== (int) $vendor->id) {
-                    return $this->failed('Unauthorized access to invoice', null, 403);
-                }
+            if (!RecordAccess::runsShop($request, $invoice->vendor_id)) {
+                return RecordAccess::denied('You can only view your own invoices');
             }
 
             return $this->success('Settlement invoice details fetched successfully', $invoice);
@@ -741,6 +729,12 @@ class OrderSettlementController extends Controller
     public function payVendorInvoice(Request $request, $id)
     {
         try {
+            // Paying an invoice also settles its orders: only its own supplier or an admin.
+            $invoiceVendorId = SettlementInvoice::whereKey($id)->value('vendor_id');
+            if (!RecordAccess::runsShop($request, $invoiceVendorId)) {
+                return RecordAccess::denied('You can only pay your own invoices');
+            }
+
             $validated = $request->validate([
                 'payment_method' => 'required|string|max:50',
                 'trx_id' => 'required|string|max:100',

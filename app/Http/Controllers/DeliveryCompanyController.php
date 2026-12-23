@@ -9,6 +9,8 @@ use App\Models\CarryBeeOrderCreateForm;
 use App\Models\Order;
 use App\Models\Vendor;
 use App\Models\VendorCarryBeeCredintial;
+use App\Service\ProductEditAccess;
+use App\Service\RecordAccess;
 use App\Service\CarrybeeService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -56,7 +58,7 @@ class DeliveryCompanyController extends Controller
 
             $company = DeliveryCompany::create($validated);
 
-            return $this->success('Delivery company added successfully', $company, 201);
+            return $this->success('Delivery company added successfully', $company->makeVisible(DeliveryCompany::KEYS), 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->failed('Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
@@ -77,11 +79,12 @@ class DeliveryCompanyController extends Controller
             }
 
             if ($request->filled('all') && (int) $request->get('all') === 1) {
-                return $this->success('Delivery companies fetched successfully', $query->latest()->get());
+                return $this->success('Delivery companies fetched successfully', $query->latest()->get()->makeVisible(DeliveryCompany::KEYS));
             }
 
             $perPage = (int) $request->get('per_page', 20);
             $companies = $query->latest()->paginate($perPage);
+            $companies->getCollection()->makeVisible(DeliveryCompany::KEYS);
 
             return $this->success('Delivery companies fetched successfully', $companies);
         } catch (\Throwable $e) {
@@ -117,7 +120,7 @@ class DeliveryCompanyController extends Controller
             $company->fill($validated);
             $company->save();
 
-            return $this->success('Delivery company updated successfully', $company);
+            return $this->success('Delivery company updated successfully', $company->makeVisible(DeliveryCompany::KEYS));
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->failed('Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
@@ -128,6 +131,14 @@ class DeliveryCompanyController extends Controller
     // -------------------------------------------------------------------------
     // Carrybee third-party API proxy methods
     // -------------------------------------------------------------------------
+
+    /** Admins, or the order's supplier using its own shop's courier account. */
+    private function mayBook(Request $request, $vendorId, ?Order $order): bool
+    {
+        return RecordAccess::isAdmin($request)
+            || (RecordAccess::suppliesOrder($request, $order)
+                && ProductEditAccess::activeVendorId(RecordAccess::user($request)) === (int) $vendorId);
+    }
 
     /**
      * Resolve Carrybee credentials (Vendor specific or Global DeliveryCompany) and build CarrybeeService.
@@ -339,6 +350,10 @@ class DeliveryCompanyController extends Controller
     public function carrybeeCreateOrder(Request $request, $vendorId)
     {
         try {
+            if (!$this->mayBook($request, $vendorId, Order::find($request->input('order_id')))) {
+                return RecordAccess::denied('You are not allowed to book a courier for this order');
+            }
+
             $validated = $request->validate([
                 'order_id'                    => ['required', 'integer', 'exists:orders,id'],
                 'expected_product_id'         => ['nullable', 'integer', 'min:1'],
@@ -447,6 +462,11 @@ class DeliveryCompanyController extends Controller
     public function carrybeeCancelOrder(Request $request, $vendorId, string $consignmentId)
     {
         try {
+            $orderId = DeliveryAssignedInfo::where('consignment_id', $consignmentId)->value('order_id');
+            if (!$this->mayBook($request, $vendorId, $orderId ? Order::find($orderId) : null)) {
+                return RecordAccess::denied('You are not allowed to cancel this parcel');
+            }
+
             $validated = $request->validate([
                 'cancellation_reason' => ['required', 'string', 'max:500'],
             ]);
@@ -821,6 +841,10 @@ class DeliveryCompanyController extends Controller
     public function orderDraftSave(Request $request)
     {
         try {
+            if (!RecordAccess::suppliesOrder($request, Order::find($request->input('order_id')))) {
+                return RecordAccess::denied('You are not allowed to change this order');
+            }
+
             $validated = $request->validate([
                 'order_id'                    => ['required', 'integer', 'exists:orders,id'],
                 'store_id'                    => ['nullable'],

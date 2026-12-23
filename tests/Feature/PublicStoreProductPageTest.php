@@ -229,16 +229,13 @@ class PublicStoreProductPageTest extends TestCase
 
         $orderId = $response->json('data.id');
 
-        // Verify order details can also be fetched publicly by buyer
-        $detailsResponse = $this->getJson("/api/landing-page-orders/details/{$orderId}");
-        $detailsResponse->assertStatus(200)
-            ->assertJson([
-                'status' => 'success',
-                'data' => [
-                    'id' => $orderId,
-                    'customer_name' => 'Rahim Ahmed',
-                ],
-            ]);
+        // The buyer gets their own order back, not the reseller's account or the base price.
+        $response->assertJsonMissingPath('data.reseller')->assertJsonMissingPath('data.product')
+            ->assertJsonMissingPath('data.reseller_product_page');
+        $this->assertNotEmpty($response->json('data.tracking_code'));
+
+        // Orders hold customers' phones and addresses: never readable without a login.
+        $this->getJson("/api/landing-page-orders/details/{$orderId}")->assertUnauthorized()->assertDontSee('01811223344');
     }
 
     public function test_public_can_get_product_attributes_reviews_and_related_without_token(): void

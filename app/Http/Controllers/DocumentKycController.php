@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\DocumentKyc;
 use App\Models\User;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -71,6 +72,18 @@ class DocumentKycController extends Controller
         ];
     }
 
+    /** Only an admin approves, writes the note or points at a stored file; a supplier just uploads. */
+    private function withoutAdminFields(Request $request, array $validated): array
+    {
+        return RecordAccess::isAdmin($request) ? $validated : \Illuminate\Support\Arr::except($validated, ['status', 'note', 'document_file_path']);
+    }
+
+    /** The supplier sign-up page sends the documents right after registering, before the first login. */
+    private function justRegistered($userId): bool
+    {
+        return $userId && User::whereKey($userId)->where('user_type', 'vendor')->where('created_at', '>=', now()->subHours(2))->exists();
+    }
+
     private function storeDocumentFile(Request $request, int $userId): ?string
     {
         if (!$request->hasFile('document_file')) {
@@ -109,9 +122,12 @@ class DocumentKycController extends Controller
         }
     }
 
-    public function getByUser($userId)
+    public function getByUser(Request $request, $userId)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId)) {
+                return $deny;
+            }
             $documents = DocumentKyc::where('user_id', $userId)
                 ->orderByRaw("FIELD(type, 'nid_front', 'nid_back', 'trade_license', 'irc')")
                 ->get();
@@ -122,9 +138,12 @@ class DocumentKycController extends Controller
         }
     }
 
-    public function createDefaultForUser($userId)
+    public function createDefaultForUser(Request $request, $userId)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId)) {
+                return $deny;
+            }
             $user = User::find($userId);
 
             if (!$user) {
@@ -155,7 +174,12 @@ class DocumentKycController extends Controller
     public function add(Request $request)
     {
         try {
-            $validated = $request->validate($this->rules(false, null, $request->input('user_id')));
+            $userId = $request->input('user_id');
+            if (!RecordAccess::owns($request, $userId) && !$this->justRegistered($userId)) {
+                return RecordAccess::denied('You are not allowed to add documents for this account');
+            }
+
+            $validated = $this->withoutAdminFields($request, $request->validate($this->rules(false, null, $request->input('user_id'))));
             $filePath = !empty($validated['user_id'])
                 ? $this->storeDocumentFile($request, (int) $validated['user_id'])
                 : null;
@@ -181,13 +205,16 @@ class DocumentKycController extends Controller
         }
     }
 
-    public function details($id)
+    public function details(Request $request, $id)
     {
         try {
             $document = DocumentKyc::with('user:id,name,email,phone,user_type,role')->find($id);
 
             if (!$document) {
                 return $this->failed('KYC document not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $document->user_id)) {
+                return $deny;
             }
 
             return $this->success('KYC document fetched successfully', $document);
@@ -204,8 +231,14 @@ class DocumentKycController extends Controller
             if (!$document) {
                 return $this->failed('KYC document not found', null, 404);
             }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $document->user_id)) {
+                return $deny;
+            }
 
-            $validated = $request->validate($this->rules(true, $document->id, $request->input('user_id', $document->user_id)));
+            $validated = $this->withoutAdminFields($request, $request->validate($this->rules(true, $document->id, $request->input('user_id', $document->user_id))));
+            if (!RecordAccess::isAdmin($request)) {
+                unset($validated['user_id']); // a document stays with its account
+            }
             $userId = (int) ($validated['user_id'] ?? $document->user_id);
             $filePath = $userId ? $this->storeDocumentFile($request, $userId) : null;
 

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\DeliveryAddress;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 
@@ -32,6 +33,9 @@ class DeliveryAddressController extends Controller
             if ($validator->fails()) {
                 return $this->failed('Validation failed', $validator->errors(), 422);
             }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $request->input('user_id'))) {
+                return $deny;
+            }
 
             $address = DeliveryAddress::create($validator->validated());
 
@@ -44,9 +48,12 @@ class DeliveryAddressController extends Controller
     /**
      * Get all addresses for a user
      */
-    public function getAddressByUser($userId)
+    public function getAddressByUser(Request $request, $userId)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId, 'You can only view your own records')) {
+                return $deny;
+            }
             $addresses = DeliveryAddress::where('user_id', $userId)->get();
 
             return $this->success('Addresses retrieved', $addresses);
@@ -58,13 +65,16 @@ class DeliveryAddressController extends Controller
     /**
      * Delete an address
      */
-    public function deleteAddress($id)
+    public function deleteAddress(Request $request, $id)
     {
         try {
             $address = DeliveryAddress::find($id);
 
             if (! $address) {
                 return $this->failed('Address not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $address->user_id)) {
+                return $deny;
             }
 
             $address->delete();
@@ -78,13 +88,16 @@ class DeliveryAddressController extends Controller
     /**
      * Mark an address as inactive
      */
-    public function inactiveAddress($id)
+    public function inactiveAddress(Request $request, $id)
     {
         try {
             $address = DeliveryAddress::find($id);
 
             if (! $address) {
                 return $this->failed('Address not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $address->user_id)) {
+                return $deny;
             }
 
             $address->status = false;
@@ -106,6 +119,9 @@ class DeliveryAddressController extends Controller
 
             if (! $address) {
                 return $this->failed('Address not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $address->user_id)) {
+                return $deny;
             }
 
             $validator = Validator::make($request->all(), [

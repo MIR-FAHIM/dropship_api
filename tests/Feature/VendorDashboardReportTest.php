@@ -124,7 +124,8 @@ class VendorDashboardReportTest extends TestCase
         $this->createOrderWithItem($customer, $statusReady, $product2, 1500, $now->copy()->subDay());
 
         // 4. Call Dashboard Report API
-        $response = $this->getJson("/api/vendors/dashboard/report/{$vendor->id}");
+        $token = \App\Service\ApiTokenService::create($vendorUser, ['basic'])['plain'];
+        $response = $this->withToken($token)->getJson("/api/vendors/dashboard/report/{$vendor->id}");
 
         $response->assertStatus(200)
             ->assertJson([

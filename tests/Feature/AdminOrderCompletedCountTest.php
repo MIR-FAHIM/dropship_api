@@ -13,7 +13,7 @@ class AdminOrderCompletedCountTest extends TestCase
 
     public function test_filtered_order_list_includes_each_dropshippers_historical_completed_count(): void
     {
-        $admin = User::factory()->create(['user_type' => 'admin']);
+        $admin = User::factory()->create(['user_type' => 'admin', 'banned' => 0]);
         $first = User::factory()->create(['user_type' => 'dropshipper']);
         $second = User::factory()->create(['user_type' => 'dropshipper']);
 

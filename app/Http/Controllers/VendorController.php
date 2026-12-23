@@ -9,7 +9,9 @@ use App\Models\Vendor;
 use App\Models\User;
 use App\Models\ApiToken;
 use App\Service\ApiTokenService;
+use App\Service\ProductEditAccess;
 use App\Service\ProductReadinessService;
+use App\Service\PublicShopData;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +19,13 @@ use Illuminate\Support\Facades\Hash;
 
 class VendorController extends Controller
 {
+    /** Supplier contacts, sales and purchase prices are for admins and the supplier's own login. */
+    private function mayManageVendor(?User $viewer, Vendor $vendor): bool
+    {
+        return ProductEditAccess::isAdmin($viewer)
+            || ($viewer && (int) $viewer->id === (int) $vendor->user_id);
+    }
+
     private function success($message, $data = null, int $code = 200)
     {
         return response()->json([
@@ -206,6 +215,10 @@ class VendorController extends Controller
 
             $vendors = $query->get();
 
+            if (!ProductEditAccess::isAdmin($authUser)) {
+                $vendors = $vendors->map(fn (Vendor $vendor) => PublicShopData::vendor($vendor));
+            }
+
             return $this->success('Vendor list fetched', $vendors);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
@@ -355,7 +368,7 @@ class VendorController extends Controller
     /**
      * GET /vendors/profile/{id}
      */
-    public function getVendorProfile($id)
+    public function getVendorProfile(Request $request, $id)
     {
         try {
             $vendor = Vendor::with('user', 'division', 'district')->find($id);
@@ -364,7 +377,12 @@ class VendorController extends Controller
                 return $this->failed('Vendor not found', null, 404);
             }
 
-            return $this->success('Vendor profile fetched', $vendor);
+            $viewer = ApiTokenService::resolveUser($request->bearerToken());
+
+            return $this->success(
+                'Vendor profile fetched',
+                $this->mayManageVendor($viewer, $vendor) ? $vendor : PublicShopData::vendor($vendor)
+            );
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
@@ -469,6 +487,7 @@ class VendorController extends Controller
 
     /**
      * PUT /vendors/update/{id}
+     * Changes the supplier's login too (email, password): only that supplier or an admin.
      */
     public function updateVendor(Request $request, $id)
     {
@@ -477,6 +496,12 @@ class VendorController extends Controller
 
             if (!$vendor) {
                 return $this->failed('Vendor not found', null, 404);
+            }
+
+            $actor = $request->user();
+            $isAdmin = (bool) $actor?->canManagePlatformAccounts();
+            if (!$isAdmin && (!$actor || $actor->banned !== 0 || (int) $actor->id !== (int) $vendor->user_id)) {
+                return $this->failed('You can only change your own supplier account', null, 403);
             }
 
             $validated = $request->validate([
@@ -497,6 +522,12 @@ class VendorController extends Controller
                 'description' => ['nullable', 'string'],
                 'has_own_delivery_account' => ['sometimes', 'boolean'],
             ]);
+
+            // Whose courier account is used decides who receives the COD money.
+            if (!$isAdmin && array_key_exists('has_own_delivery_account', $validated)
+                && (bool) $validated['has_own_delivery_account'] !== (bool) $vendor->has_own_delivery_account) {
+                return $this->failed('Only an admin can change the delivery account setting', null, 403);
+            }
 
             DB::transaction(function () use ($vendor, $validated) {
                 // Update user fields
@@ -536,13 +567,26 @@ class VendorController extends Controller
     /**
      * GET /vendors/products/{vendor_id}
      */
-    public function getVendorProductList($vendorId)
+    public function getVendorProductList(Request $request, $vendorId)
     {
         try {
             $vendor = Vendor::find($vendorId);
 
             if (!$vendor) {
                 return $this->failed('Vendor not found', null, 404);
+            }
+
+            $viewer = ApiTokenService::resolveUser($request->bearerToken());
+            if (!$viewer) {
+                $cards = Product::withAvg('activeReviews as review_avg', 'star_count')
+                    ->with(PublicShopData::CARD_RELATIONS)
+                    ->where('vendor_id', $vendorId)->orderBy('id', 'desc')->paginate(20);
+
+                return $this->success('Vendor products fetched', $cards->through(fn (Product $p) => PublicShopData::card($p)));
+            }
+            $hidden = ['rc_images', 'rc_facebook', 'rc_qas', 'rc_winning'];
+            if (!$this->mayManageVendor($viewer, $vendor)) {
+                $hidden[] = 'purchase_price';
             }
 
             $query = Product::with([
@@ -562,13 +606,13 @@ class VendorController extends Controller
             // Content checklist (photos, video, description, Facebook content, Q&A, winning) per product.
             ProductReadinessService::withChecklistCounts($query);
             $products = $query->orderBy('id', 'desc')->paginate(20);
-            $products->getCollection()->transform(function (Product $p) {
+            $products->getCollection()->transform(function (Product $p) use ($hidden) {
                 $c = ProductReadinessService::vendorChecklist($p);
                 $p->setAttribute('content_pending', $c['pending']);
                 $p->setAttribute('content_total', $c['total']);
                 $p->setAttribute('content_missing', $c['missing']);
 
-                return $p->makeHidden(['rc_images', 'rc_facebook', 'rc_qas', 'rc_winning']);
+                return $p->makeHidden($hidden);
             });
 
             // Whole catalogue summary for the "content pending" section (covers every product, not just this page).
@@ -584,13 +628,17 @@ class VendorController extends Controller
     /**
      * GET /vendors/dashboard/report/{vendor_id}
      */
-    public function getVendorDashboardReport($vendorId)
+    public function getVendorDashboardReport(Request $request, $vendorId)
     {
         try {
             $vendor = Vendor::with('user')->find($vendorId);
 
             if (!$vendor) {
                 return $this->failed('Vendor not found', null, 404);
+            }
+
+            if (!$this->mayManageVendor(ApiTokenService::resolveUser($request->bearerToken()), $vendor)) {
+                return $this->failed('Only the supplier and admins can see this report', null, 403);
             }
 
             // --- Products ---

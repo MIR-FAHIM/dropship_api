@@ -304,11 +304,11 @@ Route::prefix('me/take-care')->group(function () {
 // Support Tickets
 Route::prefix('support-tickets')->group(function () {
     Route::post('/add', [SupportTicketController::class, 'addSupportTicket']);
-    Route::get('/all', [SupportTicketController::class, 'getAllSupportTicket']);
+    Route::get('/all', [SupportTicketController::class, 'getAllSupportTicket'])->middleware('admin');
     Route::get('/user/{userId}', [SupportTicketController::class, 'getUserSupportTicket']);
     Route::get('/admin/user/{userId}', [SupportTicketController::class, 'adminUserTickets'])->whereNumber('userId')->middleware('admin');
     Route::put('/edit/{id}', [SupportTicketController::class, 'editTicket']);
-    Route::post('/status-change/{id}', [SupportTicketController::class, 'changeTicketStatus']);
+    Route::post('/status-change/{id}', [SupportTicketController::class, 'changeTicketStatus'])->middleware('admin');
 });
 
 // Withdraw Requests
@@ -345,7 +345,7 @@ Route::prefix('landing-page-orders')->group(function () {
     Route::get('/list', [LandingPageOrderController::class, 'list']);
     Route::post('/add', [LandingPageOrderController::class, 'add'])->withoutMiddleware('token');
     Route::post('/create', [LandingPageOrderController::class, 'add'])->withoutMiddleware('token');
-    Route::get('/details/{id}', [LandingPageOrderController::class, 'details'])->withoutMiddleware('token');
+    Route::get('/details/{id}', [LandingPageOrderController::class, 'details']);
     Route::put('/update/{id}', [LandingPageOrderController::class, 'update']);
     Route::delete('/delete/{id}', [LandingPageOrderController::class, 'delete']);
     Route::delete('/remove/{id}', [LandingPageOrderController::class, 'delete']);
@@ -362,12 +362,12 @@ Route::prefix('me/profile')->group(function () {
 Route::prefix('users')->group(function () {
     Route::post('/dropshipper-register', [UserController::class, 'dropshipperRegister'])->withoutMiddleware('token');
     Route::post('/create', [UserController::class, 'createUser'])->withoutMiddleware('token');
-    Route::get('/admin-list', [UserController::class, 'listAdmins']);
-    Route::get('/list', [UserController::class, 'listUsers']);
-    Route::get('/customers', [UserController::class, 'getCustomers']);
-    Route::get('/vendors', [UserController::class, 'getVendors']);
-    Route::get('/delivery-men', [UserController::class, 'getDeliveryMan']);
-    Route::get('/dropshippers', [UserController::class, 'getDropshipperList']);
+    Route::get('/admin-list', [UserController::class, 'listAdmins'])->middleware('admin');
+    Route::get('/list', [UserController::class, 'listUsers'])->middleware('admin:orders');
+    Route::get('/customers', [UserController::class, 'getCustomers'])->middleware('admin:orders');
+    Route::get('/vendors', [UserController::class, 'getVendors'])->middleware('admin:orders');
+    Route::get('/delivery-men', [UserController::class, 'getDeliveryMan'])->middleware('admin:orders');
+    Route::get('/dropshippers', [UserController::class, 'getDropshipperList'])->middleware('admin:orders');
     Route::get('/dropshippers/leaderboard', [UserController::class, 'dropshipperLeaderboard'])->middleware('admin:orders');
     // Remove a dropshipper: full delete without money history, else close the account (keeps orders/money)
     Route::get('/dropshippers/removals', [\App\Http\Controllers\DropshipperRemovalController::class, 'index'])->middleware('admin:accounts');
@@ -391,20 +391,20 @@ Route::prefix('users')->group(function () {
 });
 
 Route::prefix('categories')->group(function () {
-    Route::post('/create', [CategoryController::class, 'createCategory']);
+    Route::post('/create', [CategoryController::class, 'createCategory'])->middleware('admin');
     Route::get('/list', [CategoryController::class, 'listCategories'])->withoutMiddleware('token');
     Route::get('/details/{id}', [CategoryController::class, 'getCategoryDetails']);
     Route::get('/children/{id}', [CategoryController::class, 'getCategoryChildren']);
     Route::get('/with-children', [CategoryController::class, 'getCategoryWithAllChildren']);
-    Route::put('/update/{id}', [CategoryController::class, 'updateCategory']);
-    Route::delete('/delete/{id}', [CategoryController::class, 'deleteCategory']);
+    Route::put('/update/{id}', [CategoryController::class, 'updateCategory'])->middleware('admin');
+    Route::delete('/delete/{id}', [CategoryController::class, 'deleteCategory'])->middleware('admin');
 });
 
 Route::prefix('brands')->group(function () {
     Route::post('/create', [BrandController::class, 'createBrand']);
     Route::get('/list', [BrandController::class, 'listBrands']);
     Route::get('/details/{id}', [BrandController::class, 'getBrandDetails']);
-    Route::put('/update/{id}', [BrandController::class, 'updateBrand']);
+    Route::put('/update/{id}', [BrandController::class, 'updateBrand'])->middleware('admin');
     Route::delete('/delete/{id}', [BrandController::class, 'deleteBrand']);
 });
 
@@ -464,13 +464,13 @@ Route::prefix('products')->group(function () {
 
 
 Route::prefix('shops')->group(function () {
-    Route::post('/create', [ShopController::class, 'createShop']);
+    Route::post('/create', [ShopController::class, 'createShop'])->middleware('admin:accounts');
     Route::get('/list', [ShopController::class, 'listShops']);
     Route::get('/details/{id}', [ShopController::class, 'getShopDetails']);
     Route::get('/products/{id}', [ShopController::class, 'getShopProducts']);
-    Route::post('/update/{id}', [ShopController::class, 'updateShop']);
-    Route::patch('/status/{id}', [ShopController::class, 'updateShopStatus']);
-    Route::delete('/delete/{id}', [ShopController::class, 'deleteShop']);
+    Route::post('/update/{id}', [ShopController::class, 'updateShop'])->middleware('admin:accounts');
+    Route::patch('/status/{id}', [ShopController::class, 'updateShopStatus'])->middleware('admin:accounts');
+    Route::delete('/delete/{id}', [ShopController::class, 'deleteShop'])->middleware('admin:accounts');
 });
 
 
@@ -510,11 +510,11 @@ Route::prefix('orders')->group(function () {
     Route::post('/{id}/reject-advance', [OrderController::class, 'rejectAdvance'])->middleware(['log.payment:advance_reject', 'admin:orders']);
     Route::patch('/{id}/admin-note', [OrderController::class, 'updateAdminNote'])->middleware('admin:orders');
     Route::get('/list/{userId}', [OrderController::class, 'listOrdersByUser']);
-    Route::get('/all/orders', [OrderController::class, 'allOrders']);
+    Route::get('/all/orders', [OrderController::class, 'allOrders'])->middleware('admin:orders');
     Route::get('/replacement-products', [OrderController::class, 'replacementProducts'])->middleware('admin:orders');
     Route::put('/update/{id}', [OrderController::class, 'updateOrder'])->middleware('admin:orders');
     // Completed orders
-    Route::get('/completed', [OrderController::class, 'completedOrders']);
+    Route::get('/completed', [OrderController::class, 'completedOrders'])->middleware('admin:orders');
     Route::get('/completed/{userId}', [OrderController::class, 'completedOrdersByUser']);
     Route::get('/vendor/{vendorId}', [OrderController::class, 'vendorOrderList']);
     Route::get('/details/{id}', [OrderController::class, 'getOrderDetails']);
@@ -523,7 +523,7 @@ Route::prefix('orders')->group(function () {
     Route::post('/{id}/courier-review/approve', [OrderController::class, 'approveCourierReview'])->middleware('admin:orders');
     Route::get('/status-summary', [OrderController::class, 'orderStatusSummary']);
     Route::post('update/status/{id}', [OrderController::class, 'updateOrderStatus']);
-    Route::post('/{id}/manual-carrybee-payment', [CarrybeeWebhookController::class, 'manualOrderPayment']);
+    Route::post('/{id}/manual-carrybee-payment', [CarrybeeWebhookController::class, 'manualOrderPayment'])->middleware('admin:accounts');
     // Item status update (for vendor/admin workflows)
     Route::patch('/item/status/{id}', [OrderController::class, 'updateOrderItemStatus']);
 });
@@ -548,10 +548,10 @@ Route::prefix('wallet')->group(function () {
 });
 
 Route::prefix('order-settlements')->group(function () {
-    Route::get('/list', [OrderSettlementController::class, 'list']);
-    Route::get('/order/{orderId}', [OrderSettlementController::class, 'getSettlementRequestByOrder']);
-    Route::get('/get-settlement-request-by-order/{orderId}', [OrderSettlementController::class, 'getSettlementRequestByOrder']);
-    Route::get('/get-settlment-request-by-order/{orderId}', [OrderSettlementController::class, 'getSettlementRequestByOrder']);
+    Route::get('/list', [OrderSettlementController::class, 'list'])->middleware('admin:orders');
+    Route::get('/order/{orderId}', [OrderSettlementController::class, 'getSettlementRequestByOrder'])->middleware('admin:orders');
+    Route::get('/get-settlement-request-by-order/{orderId}', [OrderSettlementController::class, 'getSettlementRequestByOrder'])->middleware('admin:orders');
+    Route::get('/get-settlment-request-by-order/{orderId}', [OrderSettlementController::class, 'getSettlementRequestByOrder'])->middleware('admin:orders');
     Route::post('/add-settled-trx-id/{id}', [OrderSettlementController::class, 'addSettledTrxId'])->middleware('admin:accounts');
     Route::post('/settled-trx-id/{id}', [OrderSettlementController::class, 'addSettledTrxId'])->middleware('admin:accounts');
     Route::post('/settle-nowe/{id}', [OrderSettlementController::class, 'settleNowe'])->middleware('admin:accounts');
@@ -570,7 +570,7 @@ Route::prefix('order-settlements')->group(function () {
     Route::post('/vendor-invoices/{id}/reject', [OrderSettlementController::class, 'rejectVendorInvoice'])->middleware('admin:accounts');
     // Replace an unpaid vendor invoice with one built from CarryBee-matched figures
     Route::post('/vendor-invoices/{id}/reissue', [\App\Http\Controllers\CarrybeeReconcileController::class, 'reissue'])->middleware('admin:accounts');
-    Route::get('/admin-payment-accounts', [OrderSettlementController::class, 'getAdminPaymentAccounts']);
+    Route::get('/admin-payment-accounts', [OrderSettlementController::class, 'getAdminPaymentAccounts'])->middleware('admin:orders');
 });
 
 Route::prefix('addresses')->group(function () {
@@ -591,9 +591,9 @@ Route::prefix('wishlists')->group(function () {
 
 // Related products endpoints
 Route::prefix('related-products')->group(function () {
-    Route::post('/add', [RelatedProductController::class, 'addRelatedProduct']);
+    Route::post('/add', [RelatedProductController::class, 'addRelatedProduct'])->middleware('admin');
     Route::get('/list/{productId}', [RelatedProductController::class, 'getRelatedProduct'])->withoutMiddleware('token');
-    Route::delete('/remove/{id}', [RelatedProductController::class, 'remove']);
+    Route::delete('/remove/{id}', [RelatedProductController::class, 'remove'])->middleware('admin');
 });
 
 // Review endpoints
@@ -609,23 +609,23 @@ Route::prefix('reviews')->group(function () {
 
 // Banner endpoints
 Route::prefix('banners')->group(function () {
-    Route::post('/add', [BannerController::class, 'addBanner']);
+    Route::post('/add', [BannerController::class, 'addBanner'])->middleware('admin');
     Route::get('/active', [BannerController::class, 'getActiveBanner'])->withoutMiddleware('token');
-    Route::delete('/remove/{id}', [BannerController::class, 'removeBanner']);
+    Route::delete('/remove/{id}', [BannerController::class, 'removeBanner'])->middleware('admin');
 });
 
 
 Route::prefix('attributes')->group(function () {
-    Route::post('/create', [AttributeController::class, 'addAttribute']);
+    Route::post('/create', [AttributeController::class, 'addAttribute'])->middleware('admin');
     Route::get('/list', [AttributeController::class, 'getAttributes']);
     Route::get('/details/{id}', [AttributeController::class, 'getAttributeWithValues']);
-    Route::put('/update/{id}', [AttributeController::class, 'updateAttribute']);
-    Route::delete('/delete/{id}', [AttributeController::class, 'deleteAttribute']);
+    Route::put('/update/{id}', [AttributeController::class, 'updateAttribute'])->middleware('admin');
+    Route::delete('/delete/{id}', [AttributeController::class, 'deleteAttribute'])->middleware('admin');
 
     // Attribute Values
-    Route::post('/values/create', [AttributeController::class, 'addAttributeValue']);
-    Route::put('/values/update/{id}', [AttributeController::class, 'updateAttributeValue']);
-    Route::delete('/values/delete/{id}', [AttributeController::class, 'deleteAttributeValue']);
+    Route::post('/values/create', [AttributeController::class, 'addAttributeValue'])->middleware('admin');
+    Route::put('/values/update/{id}', [AttributeController::class, 'updateAttributeValue'])->middleware('admin');
+    Route::delete('/values/delete/{id}', [AttributeController::class, 'deleteAttributeValue'])->middleware('admin');
 });
 
 Route::prefix('product-attributes')->group(function () {
@@ -648,7 +648,7 @@ Route::post('/activity/events', [\App\Http\Controllers\ActivityEventController::
 Route::get('/admin/dropshippers/{id}/activity', [\App\Http\Controllers\ActivityEventController::class, 'timeline'])->whereNumber('id')->middleware('admin');
 
 Route::prefix('reports')->group(function () {
-    Route::get('/dashboard', [ReportController::class, 'dashboard']);
+    Route::get('/dashboard', [ReportController::class, 'dashboard'])->middleware('admin');
     Route::get('/cashflow-dashboard', [ReportController::class, 'cashflowDashboard'])->middleware('admin:accounts');
     // Quick order "Continue to Checkout" clicks: tried vs reached checkout vs ordered
     Route::get('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'index'])->middleware('admin:orders');
@@ -680,11 +680,11 @@ Route::prefix('product-clicks')->group(function () {
 });
 
 Route::prefix('product-discounts')->group(function () {
-    Route::post('/create', [ProductDiscountController::class, 'create']);
+    Route::post('/create', [ProductDiscountController::class, 'create'])->middleware('admin');
     Route::get('/list', [ProductDiscountController::class, 'list']);
     Route::get('/details/{id}', [ProductDiscountController::class, 'details']);
-    Route::put('/update/{id}', [ProductDiscountController::class, 'update']);
-    Route::delete('/delete/{id}', [ProductDiscountController::class, 'delete']);
+    Route::put('/update/{id}', [ProductDiscountController::class, 'update'])->middleware('admin');
+    Route::delete('/delete/{id}', [ProductDiscountController::class, 'delete'])->middleware('admin');
 });
 
 Route::prefix('price-update-logs')->group(function () {
@@ -693,13 +693,13 @@ Route::prefix('price-update-logs')->group(function () {
 });
 
 Route::prefix('error-logs')->group(function () {
-    Route::get('/report/overall', [ErrorLogController::class, 'overallReport']);
-    Route::get('/product-create', [ErrorLogController::class, 'productCreateLogs']);
+    Route::get('/report/overall', [ErrorLogController::class, 'overallReport'])->middleware('admin:accounts');
+    Route::get('/product-create', [ErrorLogController::class, 'productCreateLogs'])->middleware('admin:accounts');
     Route::get('/login', [ErrorLogController::class, 'loginLogs'])->middleware('admin:accounts');
-    Route::get('/login-success', [ErrorLogController::class, 'loginSuccessLogs']);
-    Route::get('/login-success/report', [ErrorLogController::class, 'loginSuccessReport']);
-    Route::get('/registration', [ErrorLogController::class, 'registrationLogs']);
-    Route::get('/order', [ErrorLogController::class, 'orderLogs']);
+    Route::get('/login-success', [ErrorLogController::class, 'loginSuccessLogs'])->middleware('admin:accounts');
+    Route::get('/login-success/report', [ErrorLogController::class, 'loginSuccessReport'])->middleware('admin:accounts');
+    Route::get('/registration', [ErrorLogController::class, 'registrationLogs'])->middleware('admin:accounts');
+    Route::get('/order', [ErrorLogController::class, 'orderLogs'])->middleware('admin:accounts');
     // Failed wallet recharges / order advance payments (trx ids, amounts, who) — admins only
     Route::get('/payment', [ErrorLogController::class, 'paymentLogs'])->middleware('admin:accounts');
 });
@@ -707,15 +707,15 @@ Route::prefix('error-logs')->group(function () {
 // Uploads
 Route::prefix('uploads')->group(function () {
     Route::post('/image', [UploadController::class, 'uploadImage']);
-    Route::get('/list', [UploadController::class, 'listUploads']);
+    Route::get('/list', [UploadController::class, 'listUploads'])->middleware('admin');
     Route::get('/list/{userId}', [UploadController::class, 'listUploadsByUserId']);
     Route::get('/{id}', [UploadController::class, 'getUpload']);
     Route::delete('/{id}', [UploadController::class, 'deleteUpload']);
 });
 
 Route::prefix('deliveries')->group(function () {
-    Route::post('/assign', [DeliveryController::class, 'assignDeliveryMan']);
-    Route::post('/unassign', [DeliveryController::class, 'unassignDeliveryMan']);
+    Route::post('/assign', [DeliveryController::class, 'assignDeliveryMan'])->middleware('admin:orders');
+    Route::post('/unassign', [DeliveryController::class, 'unassignDeliveryMan'])->middleware('admin:orders');
     Route::get('/all/{deliveryManId}', [DeliveryController::class, 'getAllOrderByDeliveryMan']);
     Route::get('/assigned/{deliveryManId}', [DeliveryController::class, 'getAssignedDelivery']);
     Route::get('/completed/{deliveryManId}', [DeliveryController::class, 'getCompletedDelivery']);
@@ -723,10 +723,10 @@ Route::prefix('deliveries')->group(function () {
 });
 
 Route::prefix('transactions')->group(function () {
-    Route::get('/all', [TransactionController::class, 'allTransactions']);
-    Route::get('/credit', [TransactionController::class, 'creditTransaction']);
-    Route::get('/debit', [TransactionController::class, 'debitTransaction']);
-    Route::get('/report', [TransactionController::class, 'transactionReport']);
+    Route::get('/all', [TransactionController::class, 'allTransactions'])->middleware('admin:accounts');
+    Route::get('/credit', [TransactionController::class, 'creditTransaction'])->middleware('admin:accounts');
+    Route::get('/debit', [TransactionController::class, 'debitTransaction'])->middleware('admin:accounts');
+    Route::get('/report', [TransactionController::class, 'transactionReport'])->middleware('admin:accounts');
     Route::get('/reseller', [TransactionController::class, 'resellerTransactions']);
     Route::get('/dropshipper/{dropshipperId}', [TransactionController::class, 'dropshipperTransactions'])->middleware('admin:accounts');
     Route::get('/reseller/advance-refunds', [TransactionController::class, 'resellerAdvanceRefunds'])
@@ -774,9 +774,9 @@ Route::prefix('vendors')->group(function () {
     Route::get('/vendor/id/{id}', [VendorController::class, 'getVendorId']);
     Route::get('/profile/{id}', [VendorController::class, 'getVendorProfile'])->withoutMiddleware('token');
     Route::put('/update/{id}', [VendorController::class, 'updateVendor']);
-    Route::patch('/is-active/{id}', [VendorController::class, 'isActiveVendor']);
+    Route::patch('/is-active/{id}', [VendorController::class, 'isActiveVendor'])->middleware('admin:accounts');
     Route::patch('/{id}/carrybee-store', [VendorController::class, 'setDefaultCarrybeeStore'])->middleware('admin:orders');
-    Route::delete('/remove/{id}', [VendorController::class, 'removeVendor']);
+    Route::delete('/remove/{id}', [VendorController::class, 'removeVendor'])->middleware('admin:accounts');
     Route::get('/products/{vendor_id}', [VendorController::class, 'getVendorProductList'])->withoutMiddleware('token');
     Route::get('/dashboard/report/{vendor_id}', [VendorController::class, 'getVendorDashboardReport'])->withoutMiddleware('token');
 });
@@ -786,31 +786,31 @@ Route::get('/reseller/stores', [VendorController::class, 'getResellerStores'])->
 Route::get('/stores', [VendorController::class, 'getResellerStores'])->withoutMiddleware('token');
 
 Route::prefix('task-priorities')->group(function () {
-    Route::post('/create', [TaskPriorityController::class, 'create']);
-    Route::get('/list', [TaskPriorityController::class, 'list']);
-    Route::get('/details/{id}', [TaskPriorityController::class, 'details']);
-    Route::put('/update/{id}', [TaskPriorityController::class, 'update']);
-    Route::delete('/delete/{id}', [TaskPriorityController::class, 'delete']);
+    Route::post('/create', [TaskPriorityController::class, 'create'])->middleware('admin');
+    Route::get('/list', [TaskPriorityController::class, 'list'])->middleware('admin');
+    Route::get('/details/{id}', [TaskPriorityController::class, 'details'])->middleware('admin');
+    Route::put('/update/{id}', [TaskPriorityController::class, 'update'])->middleware('admin');
+    Route::delete('/delete/{id}', [TaskPriorityController::class, 'delete'])->middleware('admin');
 });
 
 Route::prefix('task-types')->group(function () {
-    Route::post('/create', [TaskTypeController::class, 'create']);
-    Route::get('/list', [TaskTypeController::class, 'list']);
-    Route::get('/details/{id}', [TaskTypeController::class, 'details']);
-    Route::put('/update/{id}', [TaskTypeController::class, 'update']);
-    Route::delete('/delete/{id}', [TaskTypeController::class, 'delete']);
+    Route::post('/create', [TaskTypeController::class, 'create'])->middleware('admin');
+    Route::get('/list', [TaskTypeController::class, 'list'])->middleware('admin');
+    Route::get('/details/{id}', [TaskTypeController::class, 'details'])->middleware('admin');
+    Route::put('/update/{id}', [TaskTypeController::class, 'update'])->middleware('admin');
+    Route::delete('/delete/{id}', [TaskTypeController::class, 'delete'])->middleware('admin');
 });
 
 Route::prefix('tasks')->group(function () {
-    Route::post('/create', [TaskController::class, 'create']);
-    Route::post('/add-task-image', [TaskController::class, 'addTaskImage']);
-    Route::post('/assign', [TaskController::class, 'assignTask']);
-    Route::get('/list', [TaskController::class, 'list']);
-    Route::get('/status-list', [TaskTypeController::class, 'statusList']);
+    Route::post('/create', [TaskController::class, 'create'])->middleware('admin');
+    Route::post('/add-task-image', [TaskController::class, 'addTaskImage'])->middleware('admin');
+    Route::post('/assign', [TaskController::class, 'assignTask'])->middleware('admin');
+    Route::get('/list', [TaskController::class, 'list'])->middleware('admin');
+    Route::get('/status-list', [TaskTypeController::class, 'statusList'])->middleware('admin');
     Route::get('/details/{id}', [TaskController::class, 'details'])->withoutMiddleware('token');
-    Route::put('/update/{id}', [TaskController::class, 'update']);
-    Route::patch('/update-status/{id}', [TaskController::class, 'updateStatus']);
-    Route::delete('/delete/{id}', [TaskController::class, 'delete']);
+    Route::put('/update/{id}', [TaskController::class, 'update'])->middleware('admin');
+    Route::patch('/update-status/{id}', [TaskController::class, 'updateStatus'])->middleware('admin');
+    Route::delete('/delete/{id}', [TaskController::class, 'delete'])->middleware('admin');
 });
 Route::prefix('notifications')->group(function () {
 
@@ -823,18 +823,18 @@ Route::prefix('notifications')->group(function () {
 });
 
 Route::prefix('notices')->group(function () {
-    Route::get('/list', [NoticeController::class, 'list']);
+    Route::get('/list', [NoticeController::class, 'list'])->middleware('admin:accounts');
     Route::get('/reseller', [NoticeController::class, 'resellerNotices']);
-    Route::post('/add', [NoticeController::class, 'add']);
-    Route::post('/create', [NoticeController::class, 'add']);
-    Route::get('/details/{id}', [NoticeController::class, 'details']);
-    Route::put('/update/{id}', [NoticeController::class, 'update']);
-    Route::delete('/delete/{id}', [NoticeController::class, 'delete']);
-    Route::delete('/remove/{id}', [NoticeController::class, 'delete']);
+    Route::post('/add', [NoticeController::class, 'add'])->middleware('admin:accounts');
+    Route::post('/create', [NoticeController::class, 'add'])->middleware('admin:accounts');
+    Route::get('/details/{id}', [NoticeController::class, 'details'])->middleware('admin:accounts');
+    Route::put('/update/{id}', [NoticeController::class, 'update'])->middleware('admin:accounts');
+    Route::delete('/delete/{id}', [NoticeController::class, 'delete'])->middleware('admin:accounts');
+    Route::delete('/remove/{id}', [NoticeController::class, 'delete'])->middleware('admin:accounts');
 });
 
 Route::prefix('documents-kyc')->group(function () {
-    Route::get('/list', [DocumentKycController::class, 'list']);
+    Route::get('/list', [DocumentKycController::class, 'list'])->middleware('admin:accounts');
     Route::get('/user/{userId}', [DocumentKycController::class, 'getByUser']);
     Route::post('/prepare-default/{userId}', [DocumentKycController::class, 'createDefaultForUser']);
     Route::post('/add', [DocumentKycController::class, 'add'])->withoutMiddleware('token');
@@ -842,18 +842,18 @@ Route::prefix('documents-kyc')->group(function () {
     Route::get('/details/{id}', [DocumentKycController::class, 'details']);
     Route::post('/update/{id}', [DocumentKycController::class, 'update']);
     Route::put('/update/{id}', [DocumentKycController::class, 'update']);
-    Route::delete('/delete/{id}', [DocumentKycController::class, 'delete']);
-    Route::delete('/remove/{id}', [DocumentKycController::class, 'delete']);
+    Route::delete('/delete/{id}', [DocumentKycController::class, 'delete'])->middleware('admin:accounts');
+    Route::delete('/remove/{id}', [DocumentKycController::class, 'delete'])->middleware('admin:accounts');
 });
 
 Route::prefix('sms')->group(function () {
-    Route::post('/send-message', [MuthobartaSmsController::class, 'sendMessage']);
+    Route::post('/send-message', [MuthobartaSmsController::class, 'sendMessage'])->middleware('admin:accounts');
 });
 
 Route::prefix('delivery-companies')->group(function () {
-    Route::post('/add', [DeliveryCompanyController::class, 'addDeliveryCompany']);
-    Route::get('/list', [DeliveryCompanyController::class, 'getDeliveryCompany']);
-    Route::put('/update/{id}', [DeliveryCompanyController::class, 'updateDeliveryCompany']);
+    Route::post('/add', [DeliveryCompanyController::class, 'addDeliveryCompany'])->middleware('admin:orders');
+    Route::get('/list', [DeliveryCompanyController::class, 'getDeliveryCompany'])->middleware('admin:orders');
+    Route::put('/update/{id}', [DeliveryCompanyController::class, 'updateDeliveryCompany'])->middleware('admin:orders');
 
     // Carrybee third-party API proxy
     Route::get('/carrybee/cities', [DeliveryCompanyController::class, 'carrybeeCities'])->withoutMiddleware('token');
@@ -862,9 +862,9 @@ Route::prefix('delivery-companies')->group(function () {
     Route::get('/carrybee/{vendorId}/cities/{cityId}/zones/{zoneId}/areas', [DeliveryCompanyController::class, 'carrybeeAreas']);
     Route::get('/carrybee/{vendorId}/area-suggestion', [DeliveryCompanyController::class, 'carrybeeAreaSuggestion']);
     Route::get('/carrybee/{vendorId}/stores', [DeliveryCompanyController::class, 'carrybeeGetStores']);
-    Route::post('/carrybee/{vendorId}/stores', [DeliveryCompanyController::class, 'carrybeeCreateStore']);
-    Route::get('/carrybee/{vendorId}/orders', [DeliveryCompanyController::class, 'carrybeeGetOrders']);
-    Route::get('/assigned-orders/{vendorId}', [DeliveryCompanyController::class, 'getAssinedDeliveryOrderList']);
+    Route::post('/carrybee/{vendorId}/stores', [DeliveryCompanyController::class, 'carrybeeCreateStore'])->middleware('admin:orders');
+    Route::get('/carrybee/{vendorId}/orders', [DeliveryCompanyController::class, 'carrybeeGetOrders'])->middleware('admin:orders');
+    Route::get('/assigned-orders/{vendorId}', [DeliveryCompanyController::class, 'getAssinedDeliveryOrderList'])->middleware('admin:orders');
     Route::post('/carrybee/{vendorId}/orders', [DeliveryCompanyController::class, 'carrybeeCreateOrder']);
     Route::post('/carrybee/{vendorId}/orders/{consignmentId}/cancel', [DeliveryCompanyController::class, 'carrybeeCancelOrder']);
     Route::get('/carrybee/{vendorId}/orders/{consignmentId}/details', [DeliveryCompanyController::class, 'carrybeeOrderDetails'])->withoutMiddleware('token');
@@ -890,10 +890,10 @@ Route::prefix('delivery-companies')->group(function () {
     Route::post('/carrybee/manual-order-payment/{id}', [CarrybeeWebhookController::class, 'manualOrderPayment'])->middleware('admin:accounts');
     // Order Drafts
     Route::post('/carrybee/order-drafts', [DeliveryCompanyController::class, 'orderDraftSave']);
-    Route::get('/carrybee/order-drafts', [DeliveryCompanyController::class, 'orderDraftList']);
-    Route::get('/carrybee/order-drafts/{id}', [DeliveryCompanyController::class, 'orderDraftDetails']);
-    Route::put('/carrybee/order-drafts/{id}', [DeliveryCompanyController::class, 'orderDraftUpdate']);
-    Route::delete('/carrybee/order-drafts/{id}', [DeliveryCompanyController::class, 'orderDraftDelete']);
+    Route::get('/carrybee/order-drafts', [DeliveryCompanyController::class, 'orderDraftList'])->middleware('admin:orders');
+    Route::get('/carrybee/order-drafts/{id}', [DeliveryCompanyController::class, 'orderDraftDetails'])->middleware('admin:orders');
+    Route::put('/carrybee/order-drafts/{id}', [DeliveryCompanyController::class, 'orderDraftUpdate'])->middleware('admin:orders');
+    Route::delete('/carrybee/order-drafts/{id}', [DeliveryCompanyController::class, 'orderDraftDelete'])->middleware('admin:orders');
 });
 Route::prefix('address')->group(function () {
 
@@ -911,7 +911,8 @@ Route::prefix('paymentmethods')->group(function () {
     Route::post('/add-payment-method', [UserBankAccountController::class, 'addPaymentMethod'])->middleware('admin:accounts');
 });
 
-Route::prefix('vendor-carrybee-credentials')->group(function () {
+// CarryBee login keys: admins only.
+Route::prefix('vendor-carrybee-credentials')->middleware('admin:orders')->group(function () {
     Route::post('/add', [VendorCarryBeeCredintialController::class, 'add']);
     Route::get('/list', [VendorCarryBeeCredintialController::class, 'list']);
     Route::get('/{id}', [VendorCarryBeeCredintialController::class, 'details']);
@@ -958,12 +959,12 @@ Route::prefix('feed-posts')->group(function () {
     Route::get('/', [FeedPostController::class, 'index'])->withoutMiddleware('token');
     Route::get('/list', [FeedPostController::class, 'index'])->withoutMiddleware('token');
     Route::get('/details/{id}', [FeedPostController::class, 'show'])->withoutMiddleware('token');
-    Route::post('/create', [FeedPostController::class, 'store']);
-    Route::post('/add', [FeedPostController::class, 'store']);
-    Route::post('/update/{id}', [FeedPostController::class, 'update']);
-    Route::put('/update/{id}', [FeedPostController::class, 'update']);
-    Route::delete('/delete/{id}', [FeedPostController::class, 'destroy']);
-    Route::delete('/remove/{id}', [FeedPostController::class, 'destroy']);
+    Route::post('/create', [FeedPostController::class, 'store'])->middleware('admin');
+    Route::post('/add', [FeedPostController::class, 'store'])->middleware('admin');
+    Route::post('/update/{id}', [FeedPostController::class, 'update'])->middleware('admin');
+    Route::put('/update/{id}', [FeedPostController::class, 'update'])->middleware('admin');
+    Route::delete('/delete/{id}', [FeedPostController::class, 'destroy'])->middleware('admin');
+    Route::delete('/remove/{id}', [FeedPostController::class, 'destroy'])->middleware('admin');
 
     // Facebook Reactions
     Route::post('/{id}/react', [FeedPostController::class, 'react']);

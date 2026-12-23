@@ -7,6 +7,7 @@ use App\Models\ResellerTransaction;
 use App\Models\User;
 use App\Models\WithdrawRequest;
 use App\Models\WalletTopup;
+use App\Service\RecordAccess;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -307,10 +308,14 @@ class TransactionController extends Controller
     public function resellerTransactions(Request $request)
     {
         try {
+            // Everyone except admins sees only their own wallet, whichever id is asked for.
+            $isAdmin = RecordAccess::isAdmin($request);
+            if (!$isAdmin && $request->filled('reseller_id') && !RecordAccess::owns($request, $request->reseller_id)) {
+                return RecordAccess::denied('You can only view your own transactions');
+            }
             $perPage = (int) $request->get('per_page', 20);
             $authUser = $request->user();
-            $isAdmin = $authUser && in_array($authUser->user_type ?? $authUser->role, ['admin', 'superadmin']);
-            $resellerId = $request->filled('reseller_id') ? (int) $request->reseller_id : (!$isAdmin ? $authUser?->id : null);
+            $resellerId = $isAdmin ? ($request->filled('reseller_id') ? (int) $request->reseller_id : null) : (int) $authUser?->id;
 
             $accountingService = app(\App\Service\OrderAccountingService::class);
             $balances = $resellerId ? $accountingService->calculateUserBalances((int) $resellerId) : null;

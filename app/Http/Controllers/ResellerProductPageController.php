@@ -5,7 +5,10 @@ namespace App\Http\Controllers;
 use App\Models\Product;
 use App\Models\ProductClicks;
 use App\Models\ResellerProductPage;
+use App\Models\User;
+use App\Service\RecordAccess;
 use App\Service\ApiTokenService;
+use App\Service\PublicShopData;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -45,6 +48,12 @@ class ResellerProductPageController extends Controller
             'product.productDiscount',
             'product.averageReview',
         ];
+    }
+
+    /** Full record for the shop's owner and admins, the public fields for everyone else. */
+    private function pageFor(?User $viewer, ResellerProductPage $page): ResellerProductPage|array
+    {
+        return PublicShopData::mayManageShop($viewer, $page->reseller_id) ? $page : PublicShopData::page($page);
     }
 
     private function uniqueSlug(string $base, ?int $ignoreId = null): string
@@ -297,6 +306,14 @@ class ResellerProductPageController extends Controller
     public function list(Request $request)
     {
         try {
+            // Drafts and prices of every dropshipper are for admins; others list their own pages.
+            if (!RecordAccess::isAdmin($request)) {
+                if ($request->filled('reseller_id') && !RecordAccess::owns($request, $request->reseller_id)) {
+                    return RecordAccess::denied('You can only view your own pages');
+                }
+                $request->merge(['reseller_id' => RecordAccess::user($request)?->id ?? 0]);
+            }
+
             $query = ResellerProductPage::with($this->pageRelations());
 
             if ($request->filled('reseller_id')) {
@@ -326,6 +343,9 @@ class ResellerProductPageController extends Controller
     public function add(Request $request)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $request->input('reseller_id'))) {
+                return $deny;
+            }
             $validated = $request->validate([
                 'reseller_id' => ['required', 'integer', 'exists:users,id'],
                 'product_id' => [
@@ -395,7 +415,7 @@ class ResellerProductPageController extends Controller
         }
     }
 
-    public function details($id)
+    public function details(Request $request, $id)
     {
         try {
             $page = ResellerProductPage::with($this->pageRelations())->find($id);
@@ -404,7 +424,9 @@ class ResellerProductPageController extends Controller
                 return $this->failed('Reseller product page not found', null, 404);
             }
 
-            return $this->success('Reseller product page fetched successfully', $page);
+            $viewer = ApiTokenService::resolveUser($request->bearerToken());
+
+            return $this->success('Reseller product page fetched successfully', $this->pageFor($viewer, $page));
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
@@ -436,10 +458,11 @@ class ResellerProductPageController extends Controller
                 return $this->failed('Reseller product page not found', null, 404);
             }
 
+            $viewer = ApiTokenService::resolveUser($request->bearerToken());
+
             // The guest flag identifies the landing-page source, not the viewer's login state.
             try {
                 if ($page->product_id) {
-                    $viewer = ApiTokenService::resolveUser($request->bearerToken());
                     ProductClicks::create([
                         'product_id' => $page->product_id,
                         'page' => 'reseller_product_page',
@@ -452,7 +475,7 @@ class ResellerProductPageController extends Controller
                 // Silently continue so the user always sees the page even if click logging fails
             }
 
-            return $this->success('Reseller product page fetched successfully', $page);
+            return $this->success('Reseller product page fetched successfully', $this->pageFor($viewer, $page));
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
@@ -465,6 +488,12 @@ class ResellerProductPageController extends Controller
 
             if (!$page) {
                 return $this->failed('Reseller product page not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $page->reseller_id)) {
+                return $deny;
+            }
+            if ($request->filled('reseller_id') && (int) $request->input('reseller_id') !== (int) $page->reseller_id && !RecordAccess::isAdmin($request)) {
+                return RecordAccess::denied('A shop page can not be moved to another account');
             }
 
             $validated = $request->validate([
@@ -565,6 +594,9 @@ class ResellerProductPageController extends Controller
             if (!$page) {
                 return $this->failed('Reseller product page not found', null, 404);
             }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $page->reseller_id)) {
+                return $deny;
+            }
 
             $validated = $request->validate($this->designValidationRules(true));
 
@@ -607,13 +639,16 @@ class ResellerProductPageController extends Controller
         }
     }
 
-    public function remove($id)
+    public function remove(Request $request, $id)
     {
         try {
             $page = ResellerProductPage::find($id);
 
             if (!$page) {
                 return $this->failed('Reseller product page not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $page->reseller_id)) {
+                return $deny;
             }
 
             $page->delete();

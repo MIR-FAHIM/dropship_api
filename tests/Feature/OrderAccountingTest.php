@@ -481,7 +481,8 @@ class OrderAccountingTest extends TestCase
             'line_total' => 1200.00, // Retail price
         ]);
 
-        $response = $this->getJson("/api/vendors/dashboard/report/{$this->vendorWithOwnCourier->id}");
+        $token = \App\Service\ApiTokenService::create($this->vendorWithOwnCourier->user, ['basic'])['plain'];
+        $response = $this->withToken($token)->getJson("/api/vendors/dashboard/report/{$this->vendorWithOwnCourier->id}");
         $response->assertStatus(200);
 
         $salesData = $response->json('data.sales');

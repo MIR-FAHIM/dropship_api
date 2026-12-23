@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\SupportTicket;
+use App\Service\RecordAccess;
 
 class SupportTicketController extends Controller
 {
@@ -18,6 +19,9 @@ class SupportTicketController extends Controller
                 'description'  => 'required|string',
                 'image_id'     => 'nullable|exists:uploads,id',
             ]);
+            if ($deny = RecordAccess::denyUnlessOwner($request, $validated['user_id'])) {
+                return $deny;
+            }
 
             $ticket = SupportTicket::create([
                 'user_id'      => $validated['user_id'],
@@ -58,9 +62,12 @@ class SupportTicketController extends Controller
         }
     }
 
-    public function getUserSupportTicket($userId)
+    public function getUserSupportTicket(Request $request, $userId)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId, 'You can only view your own records')) {
+                return $deny;
+            }
             $tickets = SupportTicket::with(['image'])
                 ->where('user_id', $userId)
                 ->orderByDesc('id')
@@ -116,6 +123,9 @@ class SupportTicketController extends Controller
     {
         try {
             $ticket = SupportTicket::findOrFail($id);
+            if ($deny = RecordAccess::denyUnlessOwner($request, $ticket->user_id)) {
+                return $deny;
+            }
 
             $validated = $request->validate([
                 'order_id'     => 'nullable|exists:orders,id',
@@ -125,6 +135,10 @@ class SupportTicketController extends Controller
                 'image_id'     => 'nullable|exists:uploads,id',
                 'admin_note'   => 'nullable|string',
             ]);
+
+            if (!RecordAccess::isAdmin($request)) {
+                unset($validated['admin_note']); // the admin's answer
+            }
 
             $ticket->update($validated);
 

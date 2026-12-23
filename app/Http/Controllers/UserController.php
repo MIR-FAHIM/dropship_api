@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Models\UserEditLog;
 use App\Models\RegistrationErrorLog;
 use App\Models\ResellerTransaction;
+use App\Service\RecordAccess;
 use App\Jobs\SendWhatsAppActivationJob;
 use App\Service\ApiTokenService;
 use App\Service\MuthobartaSmsService;
@@ -546,9 +547,12 @@ class UserController extends Controller
     /**
      * GET /users/details/{id}
      */
-    public function getUserDetails($id)
+    public function getUserDetails(Request $request, $id)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $id, 'You can only view your own records')) {
+                return $deny;
+            }
             $user = User::find($id);
 
             if (!$user) {
@@ -570,9 +574,12 @@ class UserController extends Controller
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
     }
-    public function getUserBalance($id)
+    public function getUserBalance(Request $request, $id)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $id, 'You can only view your own records')) {
+                return $deny;
+            }
             $user = User::find($id);
 
             if (!$user) {

@@ -11,6 +11,7 @@ use App\Models\OrderStatusHistory;
 use App\Models\Product;
 use App\Models\ResellerProductPage;
 use App\Models\Upazila;
+use App\Models\User;
 use App\Service\MetaConversionsService;
 use App\Service\NotificationService;
 use Illuminate\Http\Request;
@@ -42,6 +43,16 @@ class LandingPageOrderController extends Controller
             'message' => $message,
             'errors' => $errors,
         ], $code);
+    }
+
+    /**
+     * These rows hold customers' names, phones and addresses: only the reseller whose shop took the
+     * order, or an admin, may read or change one.
+     */
+    private function mayManage(?User $actor, LandingPageOrder $landingOrder): bool
+    {
+        return $actor && $actor->banned === 0
+            && ((int) $actor->id === (int) $landingOrder->reseller_id || $actor->canManagePlatformAccounts());
     }
 
     private function relations(): array
@@ -248,8 +259,12 @@ class LandingPageOrderController extends Controller
     {
         try {
             $query = LandingPageOrder::with($this->relations());
+            $actor = $request->user();
 
-            if ($request->filled('reseller_id')) {
+            if (!$actor?->canManagePlatformAccounts()) {
+                // A reseller always gets their own shop's orders, whatever reseller_id was asked for.
+                $query->where('reseller_id', (int) $actor?->id);
+            } elseif ($request->filled('reseller_id')) {
                 $query->where('reseller_id', $request->reseller_id);
             }
 
@@ -343,7 +358,8 @@ class LandingPageOrderController extends Controller
             // Facebook Pixel phase 2: server-side Purchase (after the response; never blocks the order).
             MetaConversionsService::orderPlaced($landingOrder);
 
-            return $this->success('Landing page order created successfully', $landingOrder->load($this->relations()), 201);
+            // The customer gets back their own order only, not the reseller's account or the base price.
+            return $this->success('Landing page order created successfully', $landingOrder->withoutRelations(), 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->failed('Validation failed', $e->errors(), 422);
         } catch (\Throwable $e) {
@@ -351,13 +367,17 @@ class LandingPageOrderController extends Controller
         }
     }
 
-    public function details($id)
+    public function details(Request $request, $id)
     {
         try {
             $landingOrder = LandingPageOrder::with($this->relations())->find($id);
 
             if (!$landingOrder) {
                 return $this->failed('Landing page order not found', null, 404);
+            }
+
+            if (!$this->mayManage($request->user(), $landingOrder)) {
+                return $this->failed('Not allowed to view this landing page order', null, 403);
             }
 
             return $this->success('Landing page order fetched successfully', $landingOrder);
@@ -373,6 +393,10 @@ class LandingPageOrderController extends Controller
 
             if (!$landingOrder) {
                 return $this->failed('Landing page order not found', null, 404);
+            }
+
+            if (!$this->mayManage($request->user(), $landingOrder)) {
+                return $this->failed('Not allowed to change this landing page order', null, 403);
             }
 
             $validated = $request->validate([
@@ -395,6 +419,15 @@ class LandingPageOrderController extends Controller
                 'source' => ['sometimes', 'nullable', 'string', 'max:100'],
                 'tracking_code' => ['sometimes', 'nullable', 'string', 'max:100', 'unique:landing_page_orders,tracking_code,' . $landingOrder->id],
             ]);
+
+            if (!$request->user()->canManagePlatformAccounts()) {
+                // An order stays with the shop that took it.
+                unset($validated['reseller_id']);
+                if (isset($validated['reseller_product_page_id'])
+                    && !ResellerProductPage::whereKey($validated['reseller_product_page_id'])->where('reseller_id', $landingOrder->reseller_id)->exists()) {
+                    return $this->failed('This product page belongs to another shop', null, 403);
+                }
+            }
 
             if (isset($validated['reseller_product_page_id'])) {
                 $validated = $this->hydrateFromProductPage($validated + $landingOrder->toArray());
@@ -435,13 +468,17 @@ class LandingPageOrderController extends Controller
         }
     }
 
-    public function delete($id)
+    public function delete(Request $request, $id)
     {
         try {
             $landingOrder = LandingPageOrder::find($id);
 
             if (!$landingOrder) {
                 return $this->failed('Landing page order not found', null, 404);
+            }
+
+            if (!$this->mayManage($request->user(), $landingOrder)) {
+                return $this->failed('Not allowed to delete this landing page order', null, 403);
             }
 
             $landingOrder->delete();
@@ -461,9 +498,7 @@ class LandingPageOrderController extends Controller
                 return $this->failed('Landing page order not found', null, 404);
             }
 
-            $actor = $request->user();
-            if (!$actor || $actor->banned !== 0
-                || ((int) $actor->id !== (int) $landingOrder->reseller_id && !$actor->canManagePlatformAccounts())) {
+            if (!$this->mayManage($request->user(), $landingOrder)) {
                 return $this->failed('Not allowed to convert this landing page order', null, 403);
             }
 

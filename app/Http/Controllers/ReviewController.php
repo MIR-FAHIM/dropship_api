@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Review;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
@@ -22,6 +23,12 @@ class ReviewController extends Controller
             'priority' => 'nullable|integer|min:0',
             'type' => 'nullable|string',
         ]);
+        if ($deny = RecordAccess::denyUnlessOwner($request, $data['user_id'])) {
+            return $deny;
+        }
+        if (!RecordAccess::isAdmin($request)) {
+            unset($data['status'], $data['priority']); // admins decide what is shown first
+        }
 
         $review = Review::create([
             'user_id' => $data['user_id'],
@@ -44,7 +51,7 @@ class ReviewController extends Controller
      */
     public function getAllReview(Request $request)
     {
-        $query = Review::with('user', 'product');
+        $query = Review::with('user:id,name,avatar', 'product');
 
         if ($request->filled('status')) {
             $query->where('status', (bool) $request->status);
@@ -65,7 +72,7 @@ class ReviewController extends Controller
     {
         $items = Review::where('product_id', $productId)
             ->where('status', 1)
-            ->with('user', 'product')
+            ->with('user:id,name,avatar', 'product')
             ->latest()
             ->get();
 
@@ -78,11 +85,14 @@ class ReviewController extends Controller
     /**
      * Get reviews by a user
      */
-    public function getReviewByUser($userId)
+    public function getReviewByUser(Request $request, $userId)
     {
+        if ($deny = RecordAccess::denyUnlessOwner($request, $userId, 'You can only view your own records')) {
+            return $deny;
+        }
         $items = Review::where('user_id', $userId)
             ->where('status', 1)
-            ->with('user', 'product')
+            ->with('user:id,name,avatar', 'product')
             ->latest()
             ->get();
 
@@ -111,6 +121,12 @@ class ReviewController extends Controller
             'priority' => 'nullable|integer|min:0',
             'type' => 'nullable|string',
         ]);
+        if ($deny = RecordAccess::denyUnlessOwner($request, $review->user_id)) {
+            return $deny;
+        }
+        if (!RecordAccess::isAdmin($request)) {
+            unset($data['status'], $data['priority']);
+        }
 
         if ((int) $review->user_id !== (int) $data['user_id']) {
             return response()->json(['message' => 'You are not allowed to update this review.'], Response::HTTP_FORBIDDEN);
@@ -143,12 +159,15 @@ class ReviewController extends Controller
     /**
      * Remove (soft) a review
      */
-    public function removeReview($id)
+    public function removeReview(Request $request, $id)
     {
         $review = Review::find($id);
 
         if (! $review) {
             return response()->json(['message' => 'Review not found.'], Response::HTTP_NOT_FOUND);
+        }
+        if ($deny = RecordAccess::denyUnlessOwner($request, $review->user_id)) {
+            return $deny;
         }
 
         $review->status = false;

@@ -7,7 +7,7 @@ use App\Models\User;
 use App\Models\Vendor;
 
 /**
- * Who may change a product's marketing content (Social Content, Product Q&A, Winning Product):
+ * Who may change a product (its data, photos, videos, Social Content, Product Q&A, Winning Product):
  * admins / product managers for every product, a vendor only for their own products.
  */
 class ProductEditAccess
@@ -35,12 +35,18 @@ class ProductEditAccess
         return $id ? (int) $id : null;
     }
 
+    /** The shop an active (not switched off) vendor login works for, or null. */
+    public static function activeVendorId(?User $user): ?int
+    {
+        return $user && (int) ($user->banned ?? 0) !== 1 ? self::vendorId($user) : null;
+    }
+
     public static function canEdit(?User $user, $productId): bool
     {
         if (self::isAdmin($user)) {
             return true;
         }
-        if (!$productId || !($vendorId = self::vendorId($user))) {
+        if (!$productId || !($vendorId = self::activeVendorId($user))) {
             return false;
         }
 

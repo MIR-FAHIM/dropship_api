@@ -97,7 +97,7 @@ class VendorProductContentTest extends TestCase
         }
         ProductWinningProfile::create(['product_id' => $ready->id, 'hook' => 'h', 'ad_angle' => 'a', 'is_winning' => false]);
 
-        $d = $this->getJson("/api/vendors/products/{$vendorId}")->assertOk()->json('data');
+        $d = $this->getJson("/api/vendors/products/{$vendorId}", $this->h($this->vendorUser))->assertOk()->json('data');
         $rows = collect($d['data'])->keyBy('id');
 
         // Pricing is the admin's job, so the vendor list counts 6 items, not 7.

@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Models\ResellerStoreProfile;
+use App\Service\ApiTokenService;
 use App\Service\MetaConversionsService;
+use App\Service\PublicShopData;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -100,6 +102,16 @@ class ResellerStoreProfileController extends Controller
         $token = trim((string) $request->input('facebook_capi_token', ''));
 
         return $token === '' ? [] : ['facebook_capi_token' => $token];
+    }
+
+    /** Public endpoints: the reseller's account goes only to the reseller and admins. */
+    private function profileFor(Request $request, ResellerStoreProfile $profile): ResellerStoreProfile|array
+    {
+        $viewer = ApiTokenService::resolveUser($request->bearerToken());
+
+        return PublicShopData::mayManageShop($viewer, $profile->reseller_id)
+            ? $profile->load('reseller')
+            : PublicShopData::storeProfile($profile);
     }
 
     public function add(Request $request)
@@ -203,16 +215,16 @@ class ResellerStoreProfileController extends Controller
         }
     }
 
-    public function details($id)
+    public function details(Request $request, $id)
     {
         try {
-            $profile = ResellerStoreProfile::with('reseller')->find($id);
+            $profile = ResellerStoreProfile::find($id);
 
             if (!$profile) {
                 return $this->failed('Reseller store profile not found', null, 404);
             }
 
-            return $this->success('Reseller store profile fetched successfully', $profile);
+            return $this->success('Reseller store profile fetched successfully', $this->profileFor($request, $profile));
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }
@@ -247,18 +259,16 @@ class ResellerStoreProfileController extends Controller
             : $this->failed('Facebook did not accept the test event: ' . $result['error'], $result, 422);
     }
 
-    public function getByReseller($resellerId)
+    public function getByReseller(Request $request, $resellerId)
     {
         try {
-            $profile = ResellerStoreProfile::with('reseller')
-                ->where('reseller_id', $resellerId)
-                ->first();
+            $profile = ResellerStoreProfile::where('reseller_id', $resellerId)->first();
 
             if (!$profile) {
                 return $this->failed('Reseller store profile not found', null, 404);
             }
 
-            return $this->success('Reseller store profile fetched successfully', $profile);
+            return $this->success('Reseller store profile fetched successfully', $this->profileFor($request, $profile));
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
         }

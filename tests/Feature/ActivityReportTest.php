@@ -222,7 +222,7 @@ class ActivityReportTest extends TestCase
         $dropshipper = $this->user('dropshipper');
         \Illuminate\Support\Facades\Schema::drop('activity_logs');
 
-        $this->withToken($this->token($dropshipper))->getJson('/api/notices/list')->assertOk();
+        $this->withToken($this->token($dropshipper))->getJson('/api/users/details/' . $dropshipper->id)->assertOk();
         $this->postJson('/api/activity/track', ['action' => 'contact_click', 'channel' => 'whatsapp'])->assertNoContent();
         // The report skips the missing table instead of failing.
         $lines = $this->report();

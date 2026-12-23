@@ -23,6 +23,11 @@ class DeliveryCompany extends Model
         'client_context',
     ];
 
+    /** Courier API keys: only the admin delivery-company endpoints show them (see KEYS). */
+    public const KEYS = ['secret_key', 'api_key', 'client_context'];
+
+    protected $hidden = self::KEYS;
+
     protected $casts = [
         'balance'   => 'decimal:2',
         'is_active' => 'boolean',

@@ -12,6 +12,8 @@ use App\Models\PriceUpdateLog;
 use App\Models\ResellerProductPage;
 use App\Models\User;
 use App\Service\ApiTokenService;
+use App\Service\ProductEditAccess;
+use App\Service\PublicShopData;
 use App\Service\ProductReadinessService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -111,13 +113,16 @@ class ProductController extends Controller
     /**
      * POST /products/duplicate/{id}
      */
-    public function duplicateProductAndCreate($id)
+    public function duplicateProductAndCreate(Request $request, $id)
     {
         try {
             $original = Product::with(['images', 'videos', 'productAttributes', 'productDiscount'])->find($id);
 
             if (!$original) {
                 return $this->failed('Product not found', null, 404);
+            }
+            if ($deny = $this->denyUnlessCanEdit($request, $original->id)) {
+                return $deny;
             }
 
             $duplicate = DB::transaction(function () use ($original) {
@@ -184,6 +189,14 @@ class ProductController extends Controller
         }
     }
 
+    /** Admins / product managers may change every product, a supplier only its own. Null = allowed. */
+    private function denyUnlessCanEdit(Request $request, $productId)
+    {
+        return ProductEditAccess::canEdit($request->attributes->get('api_user') ?? $request->user(), $productId)
+            ? null
+            : $this->failed('You are not allowed to change this product', null, 403);
+    }
+
     /**
      * POST /products/create
      * Creates product (optionally with images array)
@@ -191,6 +204,13 @@ class ProductController extends Controller
     public function createProduct(Request $request)
     {
         try {
+            $user = $request->attributes->get('api_user') ?? $request->user();
+            $isAdmin = ProductEditAccess::isAdmin($user);
+            $ownVendorId = $isAdmin ? null : ProductEditAccess::activeVendorId($user);
+            if (!$isAdmin && !$ownVendorId) {
+                return $this->failed('Only admins and suppliers can add products', null, 403);
+            }
+
             $validated = $request->validate([
                 'name' => ['nullable', 'string', 'max:255'],
                 'added_by' => ['nullable', 'string', 'max:255'],
@@ -268,6 +288,12 @@ class ProductController extends Controller
                 'wholesale_product' => ['nullable', 'boolean'],
                 'frequently_brought_selection_type' => ['nullable', 'string', 'max:50'],
             ]);
+
+            // A supplier's product always goes to its own shop, and only an admin sets the admin price.
+            if ($ownVendorId) {
+                $validated['vendor_id'] = $ownVendorId;
+                unset($validated['admin_price']);
+            }
 
             // Normalize photos: accept array of ids or comma string
             $photos = null;
@@ -404,6 +430,10 @@ class ProductController extends Controller
             if (!$product) {
                 DB::rollBack();
                 return $this->failed('Product not found', null, 404);
+            }
+            if ($deny = $this->denyUnlessCanEdit($request, $product->id)) {
+                DB::rollBack();
+                return $deny;
             }
 
             // 1) Validate multipart form-data files
@@ -638,6 +668,11 @@ class ProductController extends Controller
             $perPage = (int) $request->get('per_page', 24);
             $products = $query->latest()->orderByDesc('id')->paginate($perPage);
 
+            // Prices and supplier details are shown after login only.
+            if (!ApiTokenService::resolveUser($request->bearerToken())) {
+                $products->through(fn (Product $product) => PublicShopData::card($product));
+            }
+
             return $this->success('Products fetched successfully', $products, 200,);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
@@ -782,6 +817,16 @@ class ProductController extends Controller
                 'is_guest' => false,
             ]);
 
+            // Visitors log in to see the price: they get only what the public product page shows.
+            if (!$viewer) {
+                return $this->success('Product fetched successfully', PublicShopData::product($product));
+            }
+
+            // The purchase price is for admins and the product's own vendor.
+            if (!ProductEditAccess::canEdit($viewer, $product->id)) {
+                $product->makeHidden('purchase_price');
+            }
+
             $resellerId = $request->input('reseller_id') ?? $request->input('user_id');
             $resellerProductPage = null;
 
@@ -812,16 +857,8 @@ class ProductController extends Controller
                 return $this->failed('Product not found', null, 404);
             }
 
-            if ($request->has('current_stock')) {
-                $user = $request->user();
-                $roles = [strtolower((string) $user?->user_type), strtolower((string) $user?->role)];
-                $canManageProducts = array_intersect($roles, ['admin', 'superadmin', 'product manager']);
-                $ownsProduct = array_intersect($roles, ['vendor', 'seller'])
-                    && $product->vendor()->where('user_id', $user->id)->exists();
-
-                if (!$user || (int) $user->banned === 1 || (!$canManageProducts && !$ownsProduct)) {
-                    return $this->failed('You are not allowed to update stock for this product', null, 403);
-                }
+            if ($deny = $this->denyUnlessCanEdit($request, $product->id)) {
+                return $deny;
             }
 
             // The vendor is changed only through POST /products/{id}/vendor-change, which also
@@ -909,6 +946,11 @@ class ProductController extends Controller
                 'wholesale_product' => ['sometimes', 'nullable', 'boolean'],
                 'frequently_brought_selection_type' => ['sometimes', 'nullable', 'string', 'max:50'],
             ]);
+
+            // Admin-only fields: ignored when a supplier sends them (like `rating`).
+            if (!ProductEditAccess::isAdmin($request->attributes->get('api_user') ?? $request->user())) {
+                unset($validated['admin_price'], $validated['show_home']);
+            }
 
             if (array_key_exists('vendor_id', $validated)) {
                 $validated['vendor_id'] = (int) $validated['vendor_id']; // the page sends "9"
@@ -1062,13 +1104,16 @@ class ProductController extends Controller
     /**
      * DELETE /products/delete/{id}
      */
-    public function deleteProduct($id)
+    public function deleteProduct(Request $request, $id)
     {
         try {
             $product = Product::find($id);
 
             if (!$product) {
                 return $this->failed('Product not found', null, 404);
+            }
+            if ($deny = $this->denyUnlessCanEdit($request, $product->id)) {
+                return $deny;
             }
 
             // Optional: delete images too (if you want cascade behavior at app layer)
@@ -1092,6 +1137,9 @@ class ProductController extends Controller
             $product = Product::find($id);
             if (!$product) {
                 return $this->failed('Product not found', null, 404);
+            }
+            if ($deny = $this->denyUnlessCanEdit($request, $product->id)) {
+                return $deny;
             }
 
             $validated = $request->validate([
@@ -1127,13 +1175,16 @@ class ProductController extends Controller
     /**
      * DELETE /products/images/delete/{imageId}
      */
-    public function deleteProductImage($imageId)
+    public function deleteProductImage(Request $request, $imageId)
     {
         try {
             $img = ProductImage::find($imageId);
 
             if (!$img) {
                 return $this->failed('Product image not found', null, 404);
+            }
+            if ($deny = $this->denyUnlessCanEdit($request, $img->product_id)) {
+                return $deny;
             }
 
             $img->delete();
@@ -1230,6 +1281,11 @@ class ProductController extends Controller
         $product = Product::find($id);
         if (!$product) {
             return $this->failed('Product not found', null, 404);
+        }
+
+        // Suppliers publish / hide their own products with this switch too (supplier panel).
+        if ($deny = $this->denyUnlessCanEdit($request, $product->id)) {
+            return $deny;
         }
 
         // If approved is provided, validate and set it. Otherwise, toggle.

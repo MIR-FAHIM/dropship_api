@@ -6,6 +6,7 @@ use App\Models\AssignDeliveryMan;
 use App\Models\District;
 use App\Models\Order;
 use App\Models\User;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 
 class DeliveryController extends Controller
@@ -135,6 +136,9 @@ class DeliveryController extends Controller
     public function getAllOrderByDeliveryMan($deliveryManId, Request $request)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $deliveryManId, 'You can only view your own records')) {
+                return $deny;
+            }
             $deliveryMan = User::find($deliveryManId);
             if (!$deliveryMan || $deliveryMan->user_type !== 'delivery_boy') {
                 return $this->failed('User is not a delivery man', null, 422);
@@ -160,6 +164,9 @@ class DeliveryController extends Controller
     public function getAssignedDelivery($deliveryManId, Request $request)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $deliveryManId, 'You can only view your own records')) {
+                return $deny;
+            }
             $deliveryMan = User::find($deliveryManId);
             if (!$deliveryMan || $deliveryMan->user_type !== 'delivery_boy') {
                 return $this->failed('User is not a delivery man', null, 422);
@@ -188,6 +195,9 @@ class DeliveryController extends Controller
     public function getCompletedDelivery($deliveryManId, Request $request)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $deliveryManId, 'You can only view your own records')) {
+                return $deny;
+            }
             $deliveryMan = User::find($deliveryManId);
             if (!$deliveryMan || $deliveryMan->user_type !== 'delivery_boy') {
                 return $this->failed('User is not a delivery man', null, 422);

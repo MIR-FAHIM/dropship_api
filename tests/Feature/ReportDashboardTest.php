@@ -21,7 +21,7 @@ class ReportDashboardTest extends TestCase
 
         $admin = User::factory()->create([
             'email' => 'dash_admin@test.com',
-            'user_type' => 'admin',
+            'user_type' => 'admin', 'banned' => 0,
             'role' => 'admin',
         ]);
         $this->token = ApiTokenService::create($admin, ['basic', 'admin'], 60, 'dash-token')['plain'];

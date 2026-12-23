@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Product;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -26,6 +27,12 @@ class CartController extends Controller
             'message' => $message,
             'errors' => $errors
         ], $code);
+    }
+
+    /** The account whose cart holds this item. */
+    private function cartOwner(CartItem $item): ?int
+    {
+        return Cart::whereKey($item->cart_id)->value('user_id');
     }
 
     private function normalizePrice($value): ?float
@@ -58,9 +65,12 @@ class CartController extends Controller
      * Get active cart for a user, or create one
      * GET /carts/active/{userId}
      */
-    public function getActiveCart($userId)
+    public function getActiveCart(Request $request, $userId)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId, 'You can only view your own records')) {
+                return $deny;
+            }
             $cart = Cart::where('user_id', $userId)
                 ->where('status', 'active')
                 ->latest()
@@ -99,6 +109,9 @@ class CartController extends Controller
                 'qty' => ['required', 'integer', 'min:1'],
                 'reseller_price' => ['nullable', 'numeric', 'min:0'],
             ]);
+            if ($deny = RecordAccess::denyUnlessOwner($request, $validated['user_id'])) {
+                return $deny;
+            }
 
             $product = Product::with('productDiscount')->find($validated['product_id']);
             if (!$product) {
@@ -201,6 +214,9 @@ class CartController extends Controller
             if (!$item) {
                 return $this->failed('Cart item not found', null, 404);
             }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $this->cartOwner($item))) {
+                return $deny;
+            }
 
             DB::beginTransaction();
 
@@ -245,12 +261,15 @@ class CartController extends Controller
      * Remove cart item
      * DELETE /carts/items/delete/{itemId}
      */
-    public function removeCartItem($itemId)
+    public function removeCartItem(Request $request, $itemId)
     {
         try {
             $item = CartItem::find($itemId);
             if (!$item) {
                 return $this->failed('Cart item not found', null, 404);
+            }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $this->cartOwner($item))) {
+                return $deny;
             }
 
             DB::beginTransaction();
@@ -286,6 +305,9 @@ class CartController extends Controller
             if (!$item) {
                 return $this->failed('Cart item not found', null, 404);
             }
+            if ($deny = RecordAccess::denyUnlessOwner($request, $this->cartOwner($item))) {
+                return $deny;
+            }
 
             $item->note = $validated['note'] ?? null;
             $item->save();
@@ -302,9 +324,12 @@ class CartController extends Controller
      * Clear cart (delete all items)
      * DELETE /carts/clear/{userId}
      */
-    public function clearCart($userId)
+    public function clearCart(Request $request, $userId)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId)) {
+                return $deny;
+            }
             $cart = Cart::where('user_id', $userId)
                 ->where('status', 'active')
                 ->latest()

@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\RelatedProduct;
+use App\Service\ApiTokenService;
+use App\Service\PublicShopData;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
@@ -54,7 +56,7 @@ class RelatedProductController extends Controller
     /**
      * Get related products for a product
      */
-    public function getRelatedProduct($productId)
+    public function getRelatedProduct(Request $request, $productId)
     {
         $items = RelatedProduct::where('product_id', $productId)
             ->where('status', 1)
@@ -68,6 +70,13 @@ class RelatedProductController extends Controller
             ])
             ->orderBy('priority')
             ->get();
+
+        // Prices are shown after login only.
+        if (!ApiTokenService::resolveUser($request->bearerToken())) {
+            $items = $items->map(fn (RelatedProduct $item) => $item->only(['id', 'product_id', 'priority']) + [
+                'related_product' => $item->relatedProduct ? PublicShopData::card($item->relatedProduct) : null,
+            ]);
+        }
 
         return response()->json([
             'count' => $items->count(),

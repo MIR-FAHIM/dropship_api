@@ -20,6 +20,11 @@ class VendorCarryBeeCredintial extends Model
         'note',
     ];
 
+    /** CarryBee login keys: only the admin credential endpoints show them (see KEYS). */
+    public const KEYS = ['client_id', 'client_secret', 'client_context'];
+
+    protected $hidden = self::KEYS;
+
     protected $casts = [
         'is_active' => 'boolean',
     ];

@@ -18,6 +18,7 @@ use App\Models\DeliveryCompany;
 use App\Models\Product;
 use App\Models\ProductAttribute;
 use App\Models\SettlementInvoice;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -902,6 +903,9 @@ class OrderController extends Controller
     public function listOrdersByUser($userId, Request $request)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId, 'You can only view your own records')) {
+                return $deny;
+            }
             $perPage = max(1, min(100, (int) $request->get('per_page', 20)));
             $dateFilters = $request->validate([
                 'period' => ['sometimes', 'nullable', 'in:all,today,yesterday,custom'],
@@ -1578,6 +1582,10 @@ class OrderController extends Controller
     public function vendorOrderList($vendorId, Request $request)
     {
         try {
+            if (!RecordAccess::runsShop($request, $vendorId)) {
+                return RecordAccess::denied('You can only view your own orders');
+            }
+
             $perPage = max(1, min(100, (int) $request->get('per_page', 20)));
             $dateFilters = $request->validate([
                 'period' => ['sometimes', 'nullable', 'in:all,today,yesterday,custom'],
@@ -1886,6 +1894,9 @@ class OrderController extends Controller
     public function completedOrdersByUser($userId, Request $request)
     {
         try {
+            if ($deny = RecordAccess::denyUnlessOwner($request, $userId, 'You can only view your own records')) {
+                return $deny;
+            }
             $perPage = (int) $request->get('per_page', 20);
 
             $orders = Order::where('user_id', $userId)
@@ -1929,6 +1940,12 @@ class OrderController extends Controller
                 return $this->failed('Order not found', null, 404);
             }
 
+            $isAdmin = $this->isOrdersAdmin($request);
+            $isSupplier = !$isAdmin && $this->isOrderVendor($request, $order);
+            if (!$isAdmin && !$isSupplier && !RecordAccess::owns($request, $order->user_id)) {
+                return RecordAccess::denied('You are not allowed to view this order');
+            }
+
             $order->has_consignment = $order->hasConsignment();
             $order->is_editable = $order->isEditable();
             $order->consignment_id = $order->getConsignmentId();
@@ -1942,8 +1959,11 @@ class OrderController extends Controller
             }
 
             // Admin note: admins and the order's own vendor see it; resellers never do.
-            if ($this->isOrdersAdmin($request) || $this->isOrderVendor($request, $order)) {
+            if ($isAdmin || $isSupplier) {
                 $order->makeVisible(Order::ADMIN_NOTE_FIELDS);
+            }
+            if (!$isAdmin) {
+                $this->hideOtherSide($order, $isSupplier, (int) RecordAccess::user($request)->id);
             }
 
             return $this->success('Order fetched successfully', $order);
@@ -2151,6 +2171,12 @@ class OrderController extends Controller
                 return $this->failed('Order item not found', null, 404);
             }
 
+            // Only admins and the vendor this line belongs to (old lines without a shop: the order's vendor).
+            $itemVendorId = (int) ($item->shop_id ?: Order::where('id', $item->order_id)->value('vendor_id'));
+            if (!$this->isOrdersAdmin($request) && !$this->isVendor($request, $itemVendorId)) {
+                return $this->failed('You are not allowed to change this order item\'s status.', null, 403);
+            }
+
             $validated = $request->validate([
                 'status' => ['required', 'string', 'max:50'],
             ]);
@@ -2170,9 +2196,14 @@ class OrderController extends Controller
      * GET /orders/status-summary
      * Returns all order statuses with their respective order counts.
      */
-    public function orderStatusSummary()
+    public function orderStatusSummary(Request $request)
     {
         try {
+            // How many orders the whole platform has is for admins; suppliers only need the status names.
+            if (!$this->isOrdersAdmin($request)) {
+                return $this->success('Order statuses fetched successfully', OrderStatus::all());
+            }
+
             $statuses = OrderStatus::withCount([
                 'orders'
             ])->get();
@@ -2257,6 +2288,11 @@ class OrderController extends Controller
                 return $this->failed('Order not found', null, 404);
             }
 
+            // The deposit comes out of this order's dropshipper's wallet: only they (or an admin) may pay it.
+            if ($deny = \App\Service\RecordAccess::denyUnlessOwner($request, $order->user_id)) {
+                return $deny;
+            }
+
             if ($order->advance_status === 'approved') {
                 return $this->failed('Advance payment for this order is already approved.', null, 400);
             }
@@ -2268,10 +2304,13 @@ class OrderController extends Controller
                 return $this->failed('Advance amount must be greater than 0', null, 422);
             }
 
+            // The order's own deposit decides the amount, not the number the app sends.
+            $required = (float) $order->advance_amount > 0 ? (float) $order->advance_amount : $amount;
+
             if ($payFromWallet) {
-                $this->orderAccountingService->payAdvanceFromWallet($order, $amount);
+                $this->orderAccountingService->payAdvanceFromWallet($order, $required);
                 $order->refresh();
-                $this->alertAdminsAdvancePaid($order, $amount, 'wallet');
+                $this->alertAdminsAdvancePaid($order, $required, 'wallet');
 
                 return $this->success('Advance payment deducted from wallet successfully.', [
                     'order' => $order,
@@ -2287,7 +2326,6 @@ class OrderController extends Controller
 
             // The deposit is held from the wallet: bKash/Nagad only recharges the missing part
             // (deposit − wallet balance). If the wallet already covers it, it is taken now.
-            $required = (float) $order->advance_amount > 0 ? (float) $order->advance_amount : $amount;
             $result = $this->orderAccountingService->submitAdvanceRecharge(
                 $order,
                 $validated['payment_method'],
@@ -2637,6 +2675,25 @@ class OrderController extends Controller
         $vendorId = \App\Models\Vendor::where('user_id', $user->id)->value('id');
 
         return $vendorId ? (int) $vendorId : null;
+    }
+
+    /**
+     * The supplier and the dropshipper of an order each see their own payouts only, and of the other
+     * one just the name: no phone, email, address or what the other side earns.
+     */
+    private function hideOtherSide(Order $order, bool $isSupplier, int $userId): void
+    {
+        $order->setRelation('settlements', $order->settlements->filter(fn ($s) => $isSupplier
+            ? $s->user_type === 'vendor' && in_array((int) $s->payable_user_id, [0, $userId], true)
+            : $s->user_type !== 'vendor' && (int) $s->payable_user_id === $userId)->values());
+
+        if ($isSupplier) {
+            $order->user?->setVisible(['id', 'name']);
+
+            return;
+        }
+        $order->vendor?->setVisible(['id', 'shop_name']);
+        $order->items->each(fn ($item) => $item->shop?->setVisible(['id', 'shop_name']));
     }
 
     /** True when the requester owns the given vendor (shop) id. */

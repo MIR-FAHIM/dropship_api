@@ -25,7 +25,7 @@ class AdminTransactionsTest extends TestCase
 
         $this->admin = User::factory()->create([
             'email' => 'admin_trx@test.com',
-            'user_type' => 'admin',
+            'user_type' => 'admin', 'banned' => 0,
             'role' => 'admin',
         ]);
 

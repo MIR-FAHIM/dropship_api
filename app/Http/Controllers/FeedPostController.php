@@ -36,13 +36,14 @@ class FeedPostController extends Controller
 
     private function resolveUserId(Request $request): ?int
     {
-        if ($request->filled('user_id')) {
-            return (int) $request->user_id;
+        // The logged-in account first, so nobody can comment, react or delete as someone else.
+        // user_id is only read on the public lists, to mark that visitor's own reaction.
+        $user = $request->attributes->get('api_user') ?? $request->user();
+        if ($user) {
+            return (int) $user->id;
         }
 
-        $user = $request->attributes->get('api_user') ?? $request->user();
-
-        return $user ? (int) $user->id : null;
+        return $request->filled('user_id') ? (int) $request->user_id : null;
     }
 
     private function resolveUser(Request $request)

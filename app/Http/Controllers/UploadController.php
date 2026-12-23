@@ -6,6 +6,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use App\Models\Upload;
 use App\Models\User;
+use App\Service\ProductEditAccess;
+use App\Service\RecordAccess;
 use Illuminate\Support\Str;
 
 class UploadController extends Controller
@@ -54,8 +56,11 @@ class UploadController extends Controller
         $uploads = Upload::orderBy('id', 'desc')->paginate(20);
         return response()->json(['success' => true, 'data' => $uploads]);
     }
-    public function listUploadsByUserId($userId)
+    public function listUploadsByUserId(Request $request, $userId)
     {
+        if (!ProductEditAccess::isAdmin(RecordAccess::user($request)) && !RecordAccess::owns($request, $userId)) {
+            return RecordAccess::denied('You can only view your own files');
+        }
         $uploads = Upload::where('user_id', $userId)->orderBy('id', 'desc')->paginate(20);
         return response()->json(['success' => true, 'data' => $uploads]);
     }
@@ -63,18 +68,26 @@ class UploadController extends Controller
     /**
      * Get a single upload by id.
      */
-    public function getUpload($id)
+    public function getUpload(Request $request, $id)
     {
         $upload = Upload::findOrFail($id);
+        if (!ProductEditAccess::isAdmin(RecordAccess::user($request)) && !RecordAccess::owns($request, $upload->user_id)) {
+            return RecordAccess::denied('You can only view your own files');
+        }
         return response()->json(['success' => true, 'data' => $upload]);
     }
 
     /**
      * Delete an upload (soft-delete) and remove stored file if present.
      */
-    public function deleteUpload($id)
+    public function deleteUpload(Request $request, $id)
     {
         $upload = Upload::findOrFail($id);
+
+        // Admins and product managers (media page), or the account that uploaded it.
+        if (!ProductEditAccess::isAdmin(RecordAccess::user($request)) && !RecordAccess::owns($request, $upload->user_id)) {
+            return RecordAccess::denied('You are not allowed to delete this file');
+        }
 
         if ($upload->file_name && Storage::disk('public')->exists($upload->file_name)) {
             Storage::disk('public')->delete($upload->file_name);

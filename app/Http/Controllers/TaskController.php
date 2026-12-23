@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Task;
 use App\Models\TaskImage;
 use App\Models\AssignedTask;
+use App\Service\ProductEditAccess;
+use App\Service\RecordAccess;
 use Illuminate\Http\Request;
 use App\Service\NotificationService;
 
@@ -115,13 +117,17 @@ class TaskController extends Controller
         }
     }
 
-    public function details($id)
+    public function details(Request $request, $id)
     {
         try {
             $task = Task::with(['priority', 'taskType', 'creator', 'assignedTo.assignTo', 'taskImages.taskImage'])->find($id);
 
             if (!$task) {
                 return $this->failed('Task not found', null, 404);
+            }
+            if (!ProductEditAccess::isAdmin(RecordAccess::user($request))) {
+                $task->creator?->setVisible(['id', 'name']);
+                $task->assignedTo->each(fn ($a) => $a->assignTo?->setVisible(['id', 'name']));
             }
 
             return $this->success('Task fetched successfully', $task);
