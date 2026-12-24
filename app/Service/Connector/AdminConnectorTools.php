@@ -20,12 +20,13 @@ use Illuminate\Support\Carbon;
 
 /**
  * What Claude can look up for an admin: the whole business, read-only. Money figures come from the same services
- * as the admin panel. Left out everywhere: customers' names, phones and addresses, all phone numbers and emails,
- * bank and transaction numbers, staff notes.
+ * as the admin panel. Left out everywhere: customers' names, phones and addresses on orders, all phone numbers and
+ * emails, bank and transaction numbers, notes on orders. Chats, leads, tickets, KYC and marketers: AdminPeopleTools.
  */
 class AdminConnectorTools
 {
     use ConnectorToolSet;
+    use AdminPeopleTools;
 
     private const TIMEZONE = 'Asia/Dhaka';
     private const PAGE_SIZE = 20;
@@ -150,7 +151,7 @@ class AdminConnectorTools
                 ],
                 'rules' => ['period' => ['nullable', 'in:day,week,month'], 'date' => ['nullable', 'date_format:Y-m-d']],
             ],
-        ];
+        ] + $this->peopleTools($page, $pageRule);
     }
 
     private function businessSummary(array $input): array

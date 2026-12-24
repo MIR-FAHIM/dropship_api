@@ -34,7 +34,7 @@ Supplier names and prices, customers' phone numbers and addresses, staff notes. 
 **Address:** `https://apidropship.resellerbrain.com/public/api/mcp-admin`. Page in the admin panel: **Claude AI** (`/admin-panel/claude-ai`).
 
 Read-only look-ups over the whole business: orders, cash flow, who will give money to whom, dropshippers, products and
-stock, CarryBee problems, activity. Same code for the sign-in, but its own keys, people and tools (`ConnectorAudience`,
+stock, CarryBee problems, activity, WhatsApp chats, leads, support tickets, KYC status and marketers (`AdminPeopleTools`). Same code for the sign-in, but its own keys, people and tools (`ConnectorAudience`,
 `AdminConnectorTools`). A key of one address never works on the other.
 
 **Who can connect:** an active `admin` or `superadmin` who was added on the server. An empty list means nobody.
@@ -49,8 +49,11 @@ stock, CarryBee problems, activity. Same code for the sign-in, but its own keys,
   is no longer an active admin on the list. 30 look-ups a minute.
 - `connector_admin_logs` keeps every sign-in, refused sign-in and look-up (tool and search words) for 180 days; the
   latest 50 are on the page.
-- Never sent: customers' names, phone numbers and addresses, anyone's phone or email, bank and transaction numbers,
-  staff notes, CarryBee keys. Names of dropshippers and vendors, prices and totals are sent.
+- Never sent: customers' names, phones and addresses from orders, phone and email fields, bank and transaction numbers,
+  notes on orders and chats, CarryBee keys, KYC files, their names and the numbers on them, chat photos and files.
+- Chats, leads, tickets and notes are sent as text after `PrivateText`: numbers of 10 digits or more, emails, passwords
+  and codes are replaced. A person's name or address typed inside a sentence can not be recognised and is sent.
+- Reading a chat from Claude does not mark it as read.
 
 ## Before asking for a place in Claude's directory
 Needs a public help page, a privacy policy, a support contact and an icon. The directory does not accept connectors

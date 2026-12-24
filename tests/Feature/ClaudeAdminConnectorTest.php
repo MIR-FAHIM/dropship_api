@@ -8,15 +8,26 @@ use App\Models\ConnectorAdmin;
 use App\Models\ConnectorAdminLog;
 use App\Models\ConnectorGrant;
 use App\Models\DeliveryAssignedInfo;
+use App\Models\DocumentKyc;
+use App\Models\Lead;
+use App\Models\LeadActivity;
+use App\Models\MarketerClient;
+use App\Models\MarketerCommission;
+use App\Models\MarketerProfile;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderReturnPenalty;
 use App\Models\OrderStatus;
 use App\Models\Product;
+use App\Models\SupportTicket;
 use App\Models\User;
 use App\Models\Vendor;
+use App\Models\WaConversation;
+use App\Models\WaConversationNote;
+use App\Models\WaMessage;
 use App\Models\WithdrawRequest;
 use App\Service\ApiTokenService;
+use App\Service\Connector\PrivateText;
 use App\Service\Connector\Totp;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -251,10 +262,12 @@ class ClaudeAdminConnectorTest extends TestCase
 
     public function test_every_tool_only_reads_and_shows_no_private_data(): void
     {
+        [$chat, $lead, $marketer] = $this->people();
         $key = $this->keys()['access_token'];
         $tools = $this->rpc($key, 'tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(9, $tools);
-        $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month']];
+        $this->assertCount(17, $tools);
+        $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month'],
+            'read_whatsapp_chat' => ['chat_id' => $chat->id], 'get_lead' => ['lead_id' => $lead->id], 'get_marketer' => ['marketer_id' => $marketer->id]];
         $writes = [];
         DB::listen(function ($q) use (&$writes) {
             if (!preg_match('/^\s*(select|pragma)/i', $q->sql)) {
@@ -264,12 +277,67 @@ class ClaudeAdminConnectorTest extends TestCase
         foreach ($tools as $tool) {
             $this->assertTrue($tool['annotations']['readOnlyHint']);
             $text = json_encode($this->tool($key, $tool['name'], $args[$tool['name']] ?? []), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            foreach (['BUYERNAME', '01788888888', 'HOUSE 5', '0171111', '0172', '0173', '@example.test', 'SECRETKEY', 'TRX99', 'STAFFNOTE', 'owe'] as $private) {
+            foreach (['BUYERNAME', '01788888888', 'HOUSE 5', '0171111', '0172', '0173', '@example.test', 'SECRETKEY', 'TRX99', 'STAFFNOTE', 'owe', '018999', '1990123', 'hunter2', '23.78', 'nid-front', 'FILEPATH', '@mail.test', 'wa.me', 'RAWJSON', 'CHATNOTE', '০১৮'] as $private) {
                 $this->assertStringNotContainsString($private, $text, "{$tool['name']} shows {$private}");
             }
         }
         // The only thing written is the log of uses (and when the key was last used).
         $this->assertSame([], array_values(array_filter($writes, fn ($sql) => !preg_match('/connector_admin_logs|connector_grants|"cache"|"cache_locks"/', $sql))));
+    }
+
+    public function test_private_text_is_cleaned_and_normal_text_stays(): void
+    {
+        foreach ([
+            'Call 01711-222333 or +880 1711 222 333' => 'Call [number hidden] or [number hidden]',
+            'আমার নম্বর ০১৭১১২২২৩৩৩' => 'আমার নম্বর [number hidden]',
+            'NID 1990123456789 mail a.b@mail.test ok' => 'NID [number hidden] mail [email hidden] ok',
+            'Password: hunter2 and OTP 4821' => 'Password: [hidden] and OTP [hidden]',
+            'I forgot my password today' => 'I forgot my password today',
+            'Order ORD-20261210-4O2NOO on 2026-12-10, 5 pcs 1250 taka' => 'Order ORD-20261210-4O2NOO on 2026-12-10, 5 pcs 1250 taka',
+            '📍 Home 23.780573,90.279239' => '[location]',
+        ] as $in => $out) {
+            $this->assertSame($out, PrivateText::clean($in));
+        }
+        $this->assertNull(PrivateText::clean('  '));
+        $this->assertSame(11, mb_strlen(PrivateText::clean(str_repeat('ক', 50), 10)));
+    }
+
+    public function test_chats_leads_tickets_kyc_and_marketers(): void
+    {
+        [$chat, $lead, $marketer] = $this->people();
+        $key = $this->keys()['access_token'];
+
+        $list = $this->tool($key, 'list_whatsapp_chats', ['waiting_for_reply' => true]);
+        $this->assertSame([1, 1, 'Seller One', 'contact'], [$list['total_found'], $list['open_chats_waiting_for_reply'], $list['chats'][0]['name'], $list['chats'][0]['last_message_from']]);
+        $this->assertSame(1, $this->tool($key, 'list_whatsapp_chats', ['search' => 'parcel is late'])['total_found']);
+        $this->assertSame(0, $this->tool($key, 'list_whatsapp_chats', ['status' => 'closed'])['total_found']);
+        $messages = $this->tool($key, 'read_whatsapp_chat', ['chat_id' => $chat->id])['messages_oldest_first'];
+        $this->assertSame(['us', 'contact', 'contact'], array_column($messages, 'from'));
+        $this->assertSame('My parcel is late, call [number hidden]', $messages[1]['text']);
+        $this->assertSame(3, $chat->fresh()->unread_count, 'reading here must not mark it as read');
+        $this->toolError($key, 'read_whatsapp_chat', ['chat_id' => 999]);
+        $this->toolError($key, 'read_whatsapp_chat', []);
+
+        $leads = $this->tool($key, 'list_leads', ['call_due' => true]);
+        $this->assertSame(['Rahim Store'], array_column($leads['leads'], 'name'));
+        $this->assertEquals(['new' => 1, 'cancelled' => 1], $leads['all_leads_by_status']);
+        $this->assertSame('call', $this->tool($key, 'get_lead', ['lead_id' => $lead->id])['history_latest_first'][0]['what']);
+        $this->toolError($key, 'get_lead', ['lead_id' => 999]);
+        $this->toolError($key, 'list_leads', ['status' => 'nope']);
+
+        $ticket = $this->tool($key, 'list_support_tickets', ['status' => 'Open'])['tickets'][0];
+        $this->assertSame(['Wrong size', 'ORD-NEW', 'Seller One'], [$ticket['title'], $ticket['order_number'], $ticket['from']['name']]);
+        $this->assertSame(0, $this->tool($key, 'list_support_tickets', ['status' => 'closed'])['total_found']);
+
+        $kyc = $this->tool($key, 'list_kyc', ['status' => 'submitted']);
+        $this->assertSame(['nid front', true, 'Seller One'], [$kyc['documents'][0]['kind'], $kyc['documents'][0]['file_uploaded'], $kyc['documents'][0]['person']['name']]);
+
+        $row = $this->tool($key, 'list_marketers', ['status' => 'active'])['marketers'][0];
+        $this->assertEquals([1, 15, 45, 30, 15], [$row['clients_now'], $row['commission_percent'], $row['commission_ever'], $row['commission_paid'], $row['admin_will_give']]);
+        $this->assertSame(0, $this->tool($key, 'list_marketers', ['status' => 'pending'])['total_found']);
+        $one = $this->tool($key, 'get_marketer', ['marketer_id' => $marketer->id]);
+        $this->assertSame(['Seller One', 1, 1], [$one['clients'][0]['name'], $one['clients'][0]['orders_with_this_marketer'], $one['clients'][0]['delivered']]);
+        $this->toolError($key, 'get_marketer', ['marketer_id' => $this->seller->id]);
     }
 
     public function test_summary_orders_and_dropshippers(): void
@@ -375,6 +443,35 @@ class ClaudeAdminConnectorTest extends TestCase
         DB::table('orders')->where('id', $order->id)->update(['created_at' => $at]);
 
         return $order;
+    }
+
+    /** @return array{0: WaConversation, 1: Lead, 2: User} one of each, full of private details */
+    private function people(): array
+    {
+        $chat = WaConversation::create(['phone' => '8801722222222', 'profile_name' => 'Wa Name', 'user_id' => $this->seller->id, 'contact_type' => 'reseller', 'status' => 'open',
+            'unread_count' => 3, 'last_message_preview' => 'call 01899999999', 'last_direction' => 'in', 'last_message_at' => now(), 'last_inbound_at' => now()]);
+        foreach ([['out', 'text', 'Hello, your password: hunter2', 3], ['in', 'text', 'My parcel is late, call 01899999999', 2], ['in', 'location', '📍 Home 23.780573,90.279239', 1]] as [$way, $type, $body, $ago]) {
+            WaMessage::create(['conversation_id' => $chat->id, 'direction' => $way, 'type' => $type, 'body' => $body, 'status' => 'received', 'sent_at' => now()->subMinutes($ago), 'media_filename' => 'nid-front.jpg', 'media_path' => 'FILEPATH', 'raw' => ['x' => 'RAWJSON']]);
+        }
+        WaConversationNote::create(['conversation_id' => $chat->id, 'user_id' => $this->boss->id, 'body' => 'CHATNOTE']);
+
+        $lead = Lead::create(['name' => 'Rahim Store', 'phone' => '01899999999', 'phone_normalized' => '01899999999', 'status' => 'new', 'role' => 'dropshipper', 'note' => 'Second number ০১৮৯৯৯৯৯৯৯৯', 'page_link' => 'https://wa.me/8801899999999', 'next_call_at' => now()->subHour()]);
+        Lead::create(['name' => 'Old', 'phone' => '01899999998', 'phone_normalized' => '01899999998', 'status' => 'cancelled', 'next_call_at' => now()->subDay()]);
+        LeadActivity::create(['lead_id' => $lead->id, 'admin_id' => $this->boss->id, 'type' => 'call', 'note' => 'Said mail me at x@mail.test', 'created_at' => now()]);
+
+        SupportTicket::create(['user_id' => $this->seller->id, 'order_id' => Order::where('order_number', 'ORD-NEW')->value('id'), 'title' => 'Wrong size', 'description' => 'bKash 01899999999', 'status' => 'open']);
+        DocumentKyc::create(['user_id' => $this->seller->id, 'document_name' => 'nid-front 1990123456789', 'type' => 'nid_front', 'status' => 'submitted', 'note' => 'NID 1990123456789', 'document_file_path' => 'FILEPATH/x.jpg']);
+
+        $marketer = $this->user('marketer', ['name' => 'Ad Person', 'phone' => '01899999997', 'email' => 'ad@mail.test']);
+        MarketerProfile::create(['user_id' => $marketer->id, 'whatsapp' => '01899999997', 'level' => 'mid', 'application_status' => 'approved', 'bio' => 'Write to ad@mail.test']);
+        $client = MarketerClient::create(['marketer_user_id' => $marketer->id, 'dropshipper_user_id' => $this->seller->id, 'active_dropshipper_user_id' => $this->seller->id, 'consent_version' => 'x', 'accepted_at' => now()]);
+        DB::table('orders')->where('order_number', 'ORD-DONE')->update(['marketer_client_id' => $client->id]);
+        foreach ([['ORD-DONE', 15, 'earned'], ['ORD-NEW', 30, 'paid']] as [$number, $amount, $status]) {
+            MarketerCommission::create(['marketer_user_id' => $marketer->id, 'marketer_client_id' => $client->id, 'order_id' => Order::where('order_number', $number)->value('id'),
+                'type' => 'commission', 'product_markup' => 1, 'delivery_margin' => 1, 'base_amount' => 100, 'rate' => 15, 'amount' => $amount, 'status' => $status, 'earned_at' => now()]);
+        }
+
+        return [$chat, $lead, $marketer];
     }
 
     private function otp(int $steps = 0): string
