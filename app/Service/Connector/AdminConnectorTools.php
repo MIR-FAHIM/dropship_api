@@ -3,12 +3,15 @@
 namespace App\Service\Connector;
 
 use App\Models\CarrybeeInvoiceLine;
+use App\Models\CheckoutAttempt;
 use App\Models\Order;
+use App\Models\OrderErrorLog;
 use App\Models\OrderItem;
 use App\Models\OrderReturnPenalty;
 use App\Models\OrderStatus;
 use App\Models\PayoutFlag;
 use App\Models\Product;
+use App\Models\ProductClicks;
 use App\Models\User;
 use App\Models\WalletTopup;
 use App\Models\WithdrawRequest;
@@ -16,7 +19,10 @@ use App\Service\ActivityReportService;
 use App\Service\AdminMoneyBoardService;
 use App\Service\CashflowReportService;
 use App\Service\OrderAccountingService;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What Claude can look up for an admin: the whole business, read-only. Money figures come from the same services
@@ -114,6 +120,22 @@ class AdminConnectorTools
                     'group' => ['nullable', 'in:all,stopped_ordering,never_ordered'],
                     'quiet_days' => ['nullable', 'integer', 'min:1', 'max:365'],
                     'sort' => ['nullable', 'in:most_orders,newest,last_order'],
+                ] + $dateRules + $pageRule,
+            ],
+            'list_product_clickers' => [
+                'method' => 'listProductClickers',
+                'title' => 'List product clickers',
+                'description' => 'Dropshippers who opened products in a period, with how often, their top 5 products, their orders and failed order attempts. Use it to find people to follow up: by default only those who never ordered. The clicks are the "product clicks" of activity_report; clicks_of_everyone shows how they split between dropshippers, other accounts and visitors.',
+                'properties' => [
+                    'group' => ['type' => 'string', 'enum' => ['all', 'no_order_in_period', 'never_ordered'], 'description' => 'Default never_ordered; with dropshipper_id the default is all. A cancelled order counts as an order.'],
+                    'dropshipper_id' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Only this dropshipper (id from list_dropshippers).'],
+                    'sort' => ['type' => 'string', 'enum' => ['most_clicks', 'latest_click'], 'description' => 'Default most_clicks.'],
+                    'page' => $page,
+                ] + $dates('Default 29 days before the last day, so 30 days in all.'),
+                'rules' => [
+                    'group' => ['nullable', 'in:all,no_order_in_period,never_ordered'],
+                    'dropshipper_id' => ['nullable', 'integer', 'min:1'],
+                    'sort' => ['nullable', 'in:most_clicks,latest_click'],
                 ] + $dateRules + $pageRule,
             ],
             'list_products' => [
@@ -345,13 +367,106 @@ class AdminConnectorTools
         ])->all()];
     }
 
+    private function listProductClickers(array $input): array
+    {
+        [$from, $to] = $this->last30Days($input);
+        $between = $this->utc($from, $to);
+        $inPeriod = fn ($q) => $q->whereBetween('orders.created_at', $between);
+        $cancelled = fn ($q) => $q->where('orders.status', Order::STATUS_CANCELLED);
+        $clicks = ProductClicks::whereBetween('created_at', $between)->whereNotNull('clicked_by')->groupBy('clicked_by')
+            ->selectRaw('clicked_by, COUNT(*) as clicks, COUNT(DISTINCT product_id) as products, MIN(created_at) as first_click, MAX(created_at) as last_click');
+
+        $query = User::where('user_type', 'dropshipper')->joinSub($clicks, 'c', 'c.clicked_by', '=', 'users.id')
+            ->select(['users.id', 'users.name', 'users.banned', 'users.created_at', 'c.clicks', 'c.products', 'c.first_click', 'c.last_click'])
+            ->withCount([
+                'orders', 'orders as cancelled_orders' => $cancelled, 'orders as period_orders' => $inPeriod,
+                'orders as period_cancelled' => fn ($q) => $cancelled($inPeriod($q)),
+            ])->withMax('orders', 'created_at');
+        if (isset($input['dropshipper_id'])) {
+            $query->where('users.id', $input['dropshipper_id']);
+        }
+        match ($input['group'] ?? (isset($input['dropshipper_id']) ? 'all' : 'never_ordered')) {
+            'never_ordered' => $query->doesntHave('orders'),
+            'no_order_in_period' => $query->whereDoesntHave('orders', $inPeriod),
+            default => null,
+        };
+        $found = $query->orderByDesc(($input['sort'] ?? 'most_clicks') === 'latest_click' ? 'c.last_click' : 'c.clicks')
+            ->orderByDesc('c.last_click')->orderByDesc('users.id')->paginate(self::PAGE_SIZE, ['*'], 'page', (int) ($input['page'] ?? 1));
+
+        $ids = $found->getCollection()->pluck('id');
+        $top = ProductClicks::whereIn('clicked_by', $ids)->whereBetween('product_clicks.created_at', $between)->whereNotNull('product_id')
+            ->leftJoin('products', 'products.id', '=', 'product_clicks.product_id')
+            ->groupBy('clicked_by', 'product_id', 'products.name', 'products.sku', 'products.vendor_id')
+            ->selectRaw('clicked_by, product_id, products.name, products.sku, products.vendor_id, COUNT(*) as clicks')
+            ->orderByDesc('clicks')->orderByDesc('product_id')->toBase()->get()->groupBy('clicked_by');
+        $failed = OrderErrorLog::whereIn('user_id', $ids)->whereBetween('created_at', $between)
+            ->selectRaw('user_id, message as reason, COUNT(*) as times')->groupBy('user_id', 'message')->toBase()->get()->groupBy('user_id');
+        $stopped = CheckoutAttempt::whereIn('user_id', $ids)->whereBetween('created_at', $between)->where('outcome', CheckoutAttempt::OUTCOME_BLOCKED)
+            ->selectRaw('user_id, block_reason as reason, COUNT(*) as times')->groupBy('user_id', 'block_reason')->toBase()->get()->groupBy('user_id');
+
+        return ['period' => $this->periodText($from, $to), 'clicks_of_everyone' => $this->clicksOfEveryone($from, $to)] + $this->pageOf($found) + [
+            'dropshippers' => $found->getCollection()->map(fn (User $u) => [
+                'id' => $u->id,
+                'name' => $u->name,
+                'active_account' => (int) $u->banned === 0,
+                'joined' => $this->time($u->created_at),
+                'clicks' => (int) $u->clicks,
+                'different_products' => (int) $u->products,
+                'first_click' => $this->time($u->first_click),
+                'last_click' => $this->time($u->last_click),
+                'top_products' => $top->get($u->id, collect())->take(5)->map(fn ($p) => [
+                    'id' => (int) $p->product_id,
+                    'name' => $p->name ?? 'Deleted product',
+                    'sku' => $p->sku ?: ($p->vendor_id ? "p{$p->product_id}v{$p->vendor_id}" : null),
+                    'clicks' => (int) $p->clicks,
+                ])->values()->all(),
+                'orders_in_period' => (int) $u->period_orders,
+                'cancelled_in_period' => (int) $u->period_cancelled,
+                'orders_ever' => (int) $u->orders_count,
+                'cancelled_ever' => (int) $u->cancelled_orders,
+                'last_order' => $this->time($u->orders_max_created_at),
+                'failed_order_attempts' => $this->attempts($failed->get($u->id, collect())),
+                'stopped_by_the_order_form' => $this->attempts($stopped->get($u->id, collect())),
+            ])->all(),
+        ];
+    }
+
+    /** The "product clicks" line of the activity report for these days, split by who clicked. */
+    private function clicksOfEveryone(Carbon $from, Carbon $to): array
+    {
+        $who = "CASE WHEN a.uid IS NULL THEN 'visitor' WHEN u.user_type = 'dropshipper' THEN 'dropshipper' ELSE 'other' END";
+        $rows = DB::query()->fromSub($this->activity->source('product_clicks', $from, $to), 'a')->leftJoin('users as u', 'u.id', '=', 'a.uid')
+            ->selectRaw("{$who} as who, COUNT(*) as clicks, COUNT(DISTINCT a.uid) as people")->groupByRaw($who)->get()->keyBy('who');
+        $count = fn (string $key) => ['people' => (int) ($rows[$key]->people ?? 0), 'clicks' => (int) ($rows[$key]->clicks ?? 0)];
+
+        return [
+            'total_as_in_activity_report' => ['people' => (int) $rows->sum('people'), 'clicks' => (int) $rows->sum('clicks')],
+            'dropshippers' => $count('dropshipper'),
+            'other_accounts' => $count('other') + ['meaning' => 'Admins, vendors, marketers and removed accounts.'],
+            'visitors_not_signed_in' => ['clicks' => $count('visitor')['clicks']],
+        ];
+    }
+
+    /** @param Collection $rows reason and times, one row per saved text */
+    private function attempts(Collection $rows): array
+    {
+        $reasons = $rows->groupBy(fn ($r) => $this->failReason($r->reason) ?? 'No reason saved')->map(fn ($same) => (int) $same->sum('times'))->sortDesc();
+
+        return ['times' => $reasons->sum(), 'reasons' => $reasons->take(5)->map(fn ($times, $reason) => ['reason' => $reason, 'times' => $times])->values()->all()];
+    }
+
+    /** Checkout saves "what | Errors: {json}" or "what | exception". An exception can hold the customer's details, so it is left out. */
+    private function failReason(?string $saved): ?string
+    {
+        [$what, $detail] = explode(' | ', (string) $saved, 2) + [1 => ''];
+        $errors = str_starts_with($detail, 'Errors: ') ? json_decode(substr($detail, 8), true) : null;
+
+        return PrivateText::clean($what . (is_array($errors) ? ': ' . implode(' ', Arr::flatten($errors)) : ''), 300);
+    }
+
     private function listProducts(array $input): array
     {
-        $to = $this->day($input['to'] ?? null)->endOfDay();
-        $from = isset($input['from']) ? $this->day($input['from']) : $to->copy()->startOfDay()->subDays(29);
-        if ($from->gt($to)) {
-            [$from, $to] = [$to->copy()->startOfDay(), $from->copy()->endOfDay()];
-        }
+        [$from, $to] = $this->last30Days($input);
         $sold = OrderItem::selectRaw('COALESCE(SUM(order_items.qty), 0)')->join('orders', 'orders.id', '=', 'order_items.order_id')
             ->whereColumn('order_items.product_id', 'products.id')
             ->whereNotIn('orders.status', Order::CARRYBEE_NON_PAYABLE_STATUSES)
@@ -460,6 +575,15 @@ class AdminConnectorTools
         }
 
         return $from->gt($to) ? [$to, $from->copy()->endOfDay()] : [$from, $to->copy()->endOfDay()];
+    }
+
+    /** @return array{0: Carbon, 1: Carbon} whole days, Bangladesh time; "to" defaults to today, "from" to 29 days before it */
+    private function last30Days(array $input): array
+    {
+        $to = $this->day($input['to'] ?? null)->endOfDay();
+        $from = isset($input['from']) ? $this->day($input['from']) : $to->copy()->startOfDay()->subDays(29);
+
+        return $from->gt($to) ? [$to->copy()->startOfDay(), $from->copy()->endOfDay()] : [$from, $to];
     }
 
     private function periodText(Carbon $from, Carbon $to): array

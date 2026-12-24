@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\CarrybeeInvoiceLine;
+use App\Models\CheckoutAttempt;
 use App\Models\Category;
 use App\Models\ConnectorAdmin;
 use App\Models\ConnectorAdminLog;
@@ -15,10 +16,12 @@ use App\Models\MarketerClient;
 use App\Models\MarketerCommission;
 use App\Models\MarketerProfile;
 use App\Models\Order;
+use App\Models\OrderErrorLog;
 use App\Models\OrderItem;
 use App\Models\OrderReturnPenalty;
 use App\Models\OrderStatus;
 use App\Models\Product;
+use App\Models\ProductClicks;
 use App\Models\SupportTicket;
 use App\Models\User;
 use App\Models\Vendor;
@@ -26,6 +29,7 @@ use App\Models\WaConversation;
 use App\Models\WaConversationNote;
 use App\Models\WaMessage;
 use App\Models\WithdrawRequest;
+use App\Service\ActivityReportService;
 use App\Service\ApiTokenService;
 use App\Service\Connector\PrivateText;
 use App\Service\Connector\Totp;
@@ -265,7 +269,7 @@ class ClaudeAdminConnectorTest extends TestCase
         [$chat, $lead, $marketer] = $this->people();
         $key = $this->keys()['access_token'];
         $tools = $this->rpc($key, 'tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(17, $tools);
+        $this->assertCount(18, $tools);
         $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month'],
             'read_whatsapp_chat' => ['chat_id' => $chat->id], 'get_lead' => ['lead_id' => $lead->id], 'get_marketer' => ['marketer_id' => $marketer->id]];
         $writes = [];
@@ -371,6 +375,75 @@ class ClaudeAdminConnectorTest extends TestCase
         $this->assertSame(['Seller One', 2, 3], [$top['name'], $top['orders_in_period_without_cancelled'], $top['orders_ever']]);
     }
 
+    public function test_product_clickers_match_the_activity_report(): void
+    {
+        $never = User::where('name', 'Never Three')->firstOrFail();
+        $cooker = Product::where('name', 'Rice Cooker')->value('id');
+        $lamp = Product::where('name', 'Old Lamp')->value('id');
+        $this->clicks($never, [$cooker, $cooker, $lamp], '2026-11-10 05:00:00');
+        $this->clicks($never, [99999], '2026-11-30 17:59:59');       // last second of November in Dhaka, product is gone
+        $this->clicks($never, [$cooker], '2026-11-30 18:00:00');     // already December in Dhaka
+        $this->clicks($this->seller, [$lamp, $lamp, $lamp, $lamp, $lamp], '2026-11-20 05:00:00');
+        $this->clicks($this->quiet, [$lamp], '2026-11-25 05:00:00'); // ordered on 8 November only
+        $this->clicks($this->boss, [$lamp, $lamp], '2026-11-12 05:00:00');
+        $this->clicks(null, [$lamp, $cooker, $cooker], '2026-11-12 05:00:00');
+        $error = fn (string $message, string $at) => OrderErrorLog::create(['user_id' => $never->id, 'level' => 'error', 'message' => $message, 'created_at' => $at]);
+        $error('Checkout failed with server error | SQLSTATE[23000]: insert into orders (customer_name) values (BUYERNAME, HOUSE 5)', '2026-11-11 05:00:00');
+        $error('Checkout failed with server error | SQLSTATE[23000]: another one', '2026-11-11 06:00:00');
+        $error('Checkout validation failed | Errors: {"customer_phone":["The phone 01788888888 is wrong."]}', '2026-11-11 07:00:00');
+        $error('Checkout failed: cart is empty', '2026-12-05 05:00:00');
+        foreach (['blocked' => 'Choose a size', 'continued' => null] as $outcome => $reason) {
+            $attempt = CheckoutAttempt::create(['uid' => str()->uuid(), 'user_id' => $never->id, 'outcome' => $outcome, 'block_reason' => $reason]);
+            DB::table('checkout_attempts')->where('id', $attempt->id)->update(['created_at' => '2026-11-11 05:00:00']);
+        }
+
+        $key = $this->keys()['access_token'];
+        $november = ['from' => '2026-11-01', 'to' => '2026-11-30'];
+        $names = fn (array $input) => array_column($this->tool($key, 'list_product_clickers', $input)['dropshippers'], 'name');
+
+        $all = $this->tool($key, 'list_product_clickers', $november + ['group' => 'all']);
+        $report = collect(app(ActivityReportService::class)->report('month', '2026-11-15')['lines'])->firstWhere('key', 'product_clicks');
+        $this->assertSame(['people' => $report['users'], 'clicks' => $report['events']], $all['clicks_of_everyone']['total_as_in_activity_report']);
+        $this->assertSame(['people' => 4, 'clicks' => 15], $all['clicks_of_everyone']['total_as_in_activity_report']);
+        $this->assertSame(['people' => 3, 'clicks' => 10], $all['clicks_of_everyone']['dropshippers']);
+        $this->assertSame([1, 2], [$all['clicks_of_everyone']['other_accounts']['people'], $all['clicks_of_everyone']['other_accounts']['clicks']]);
+        $this->assertSame(['clicks' => 3], $all['clicks_of_everyone']['visitors_not_signed_in']);
+        $this->assertSame([3, 1, 1], [$all['total_found'], $all['page'], $all['pages']]);
+        $this->assertSame(['Seller One', 'Never Three', 'Quiet Two'], array_column($all['dropshippers'], 'name'));
+        $this->assertSame(10, array_sum(array_column($all['dropshippers'], 'clicks')));
+
+        $this->assertSame(['Never Three', 'Quiet Two', 'Seller One'], $names($november + ['group' => 'all', 'sort' => 'latest_click']));
+        $this->assertSame(['Never Three'], $names($november));
+        // Seller One ordered in December only. Quiet Two ordered on 8 November.
+        $this->assertSame(['Seller One', 'Never Three'], $names($november + ['group' => 'no_order_in_period']));
+        $this->assertSame(['Never Three'], $names(['from' => '2026-11-24']));
+        $this->assertSame(['Never Three', 'Quiet Two'], $names(['from' => '2026-11-24', 'group' => 'no_order_in_period']));
+        $this->assertSame(['from' => '2026-11-24', 'to' => '2026-12-23'], $this->tool($key, 'list_product_clickers')['period']);
+
+        $one = $this->tool($key, 'list_product_clickers', $november + ['dropshipper_id' => $never->id])['dropshippers'][0];
+        $this->assertSame([4, 3, '2026-11-10 11:00', '2026-11-30 23:59', 0, 0, null], [$one['clicks'], $one['different_products'], $one['first_click'], $one['last_click'],
+            $one['orders_in_period'], $one['orders_ever'], $one['last_order']]);
+        $this->assertSame([$cooker, 'Rice Cooker', "p{$cooker}v{$this->shop->id}", 2], array_values($one['top_products'][0]));
+        $this->assertContains('Deleted product', array_column($one['top_products'], 'name'));
+        $this->assertSame(['times' => 3, 'reasons' => [
+            ['reason' => 'Checkout failed with server error', 'times' => 2],
+            ['reason' => 'Checkout validation failed: The phone [number hidden] is wrong.', 'times' => 1],
+        ]], $one['failed_order_attempts']);
+        $this->assertSame(['times' => 1, 'reasons' => [['reason' => 'Choose a size', 'times' => 1]]], $one['stopped_by_the_order_form']);
+
+        // A person who ordered is still found by id, with cancelled orders counted and shown apart.
+        $this->clicks($this->seller, [$cooker], '2026-12-22 05:00:00');
+        $seller = $this->tool($key, 'list_product_clickers', ['dropshipper_id' => $this->seller->id, 'from' => '2026-12-01'])['dropshippers'][0];
+        $this->assertSame([3, 1, 3, 1], [$seller['orders_in_period'], $seller['cancelled_in_period'], $seller['orders_ever'], $seller['cancelled_ever']]);
+
+        foreach (range(1, 6) as $i) {
+            $this->clicks($never, [$this->product("Extra {$i}", 5)->id], '2026-11-15 05:00:00');
+        }
+        $this->assertCount(5, $this->tool($key, 'list_product_clickers', $november)['dropshippers'][0]['top_products']);
+        $this->toolError($key, 'list_product_clickers', ['group' => 'nope']);
+        $this->toolError($key, 'list_product_clickers', ['from' => '1 Nov']);
+    }
+
     public function test_products_money_and_carrybee(): void
     {
         $key = $this->keys()['access_token'];
@@ -429,6 +502,11 @@ class ClaudeAdminConnectorTest extends TestCase
 
         return Product::create(['name' => $name, 'slug' => str($name)->slug(), 'vendor_id' => $this->shop->id, 'category_id' => $category->id,
             'unit_price' => 333, 'admin_price' => 400, 'approved' => 1, 'published' => 1, 'current_stock' => $stock]);
+    }
+
+    private function clicks(?User $user, array $productIds, string $at): void
+    {
+        ProductClicks::insert(array_map(fn ($id) => ['product_id' => $id, 'clicked_by' => $user?->id, 'created_at' => $at, 'updated_at' => $at], $productIds));
     }
 
     private function order(User $user, string $number, Product $product, int $status, $at): Order

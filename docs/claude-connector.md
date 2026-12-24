@@ -34,7 +34,7 @@ Supplier names and prices, customers' phone numbers and addresses, staff notes. 
 **Address:** `https://apidropship.resellerbrain.com/public/api/mcp-admin`. Page in the admin panel: **Claude AI** (`/admin-panel/claude-ai`).
 
 Read-only look-ups over the whole business: orders, cash flow, who will give money to whom, dropshippers, products and
-stock, CarryBee problems, activity, WhatsApp chats, leads, support tickets, KYC status and marketers (`AdminPeopleTools`). Same code for the sign-in, but its own keys, people and tools (`ConnectorAudience`,
+stock, CarryBee problems, activity, who opened products without ordering, WhatsApp chats, leads, support tickets, KYC status and marketers (`AdminPeopleTools`). Same code for the sign-in, but its own keys, people and tools (`ConnectorAudience`,
 `AdminConnectorTools`). A key of one address never works on the other.
 
 **Who can connect:** an active `admin` or `superadmin` who was added on the server. An empty list means nobody.
