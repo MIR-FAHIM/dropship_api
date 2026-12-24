@@ -429,6 +429,8 @@ class TransactionController extends Controller
             'order_advance' => 'Reliability advance',
             'advance_refund' => 'Advance refund',
             'profit_clawback' => 'Order profit reversal',
+            'return_charge' => 'Return charge',
+            'return_charge_undo' => 'Return charge given back',
         ];
 
         $ledgerQuery = ResellerTransaction::with(['order:id,order_number,customer_name'])

@@ -871,6 +871,10 @@ Route::prefix('delivery-companies')->group(function () {
     Route::post('/carrybee/{vendorId}/address-details', [DeliveryCompanyController::class, 'carrybeeAddressDetails']);
     // Admin → CarryBee Invoices: every account's invoices, grouped and summed (cached 10 min, ?refresh=1).
     Route::get('/carrybee/all-invoices', [\App\Http\Controllers\CarrybeeInvoiceReportController::class, 'index'])->middleware('admin:orders');
+    // Return charges dropshippers will give to the admin: list, mark received, undo (ReturnChargeReceiptService)
+    Route::get('/carrybee/return-charges', [\App\Http\Controllers\ReturnChargeController::class, 'index'])->middleware('admin:orders');
+    Route::post('/carrybee/return-charges/receive', [\App\Http\Controllers\ReturnChargeController::class, 'receive'])->middleware('admin:accounts');
+    Route::post('/carrybee/return-charges/receipts/{id}/undo', [\App\Http\Controllers\ReturnChargeController::class, 'undo'])->middleware('admin:accounts');
     // Match our payouts with CarryBee's final invoices (CarrybeeReconcileService). {account} = platform | vendor-{id}
     Route::get('/carrybee/reconcile/{account}', [\App\Http\Controllers\CarrybeeReconcileController::class, 'report'])->middleware('admin:orders');
     Route::post('/carrybee/reconcile/{account}/sync', [\App\Http\Controllers\CarrybeeReconcileController::class, 'sync'])->middleware('admin:orders');

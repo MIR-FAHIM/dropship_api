@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\OrderSettlement;
 use App\Models\PayoutFlag;
 use App\Models\ResellerTransaction;
+use App\Models\ReturnChargeReceipt;
 use App\Models\SettlementInvoice;
 use App\Models\User;
 use App\Models\Vendor;
@@ -27,6 +28,7 @@ use Illuminate\Support\Facades\DB;
  *  - Vendor payments: vendors with their own CarryBee account pay the admin through vendor invoices.
  *  - Dropshipper deposits (130/70 advance) paid by bKash/Nagad and verified by the admin.
  *  - Wallet top-ups approved by the admin.
+ *  - Return charges dropshippers gave by bKash/Nagad/bank/cash (from the wallet is not cash).
  *
  * Cash OUT (money leaves the platform's account):
  *  - Vendor payouts (product price for parcels sent from the platform account).
@@ -52,6 +54,7 @@ class CashflowReportService
         'vendor_payment' => ['in', 'Vendor payments', 'Vendors with their own CarryBee account giving the admin its share (vendor invoices)'],
         'deposit_received' => ['in', 'Dropshipper deposits', 'Reliability deposits (advance) paid by bKash/Nagad and verified by the admin'],
         'wallet_topup' => ['in', 'Wallet top-ups', 'Dropshippers adding money to their wallet'],
+        'return_charge' => ['in', 'Return charges from dropshippers', 'CarryBee return charges that dropshippers gave by bKash, Nagad, bank or cash'],
         'vendor_payout' => ['out', 'Vendor payouts', 'Product price paid to vendors for parcels sent from the platform CarryBee account'],
         'dropshipper_withdraw' => ['out', 'Withdraw requests paid', 'Dropshippers withdrawing their wallet balance'],
         'dropshipper_profit_payout' => ['out', 'Profit paid directly', 'Order profit sent straight to the dropshipper (payout invoice or direct payment)'],
@@ -327,9 +330,11 @@ class CashflowReportService
         // 6. Marketer payouts.
         $marketerPayouts = SettlementInvoice::where('type', SettlementInvoice::TYPE_MARKETER_COMMISSION)
             ->where('status', SettlementInvoice::STATUS_PAID)->get();
+        // Return charges received from dropshippers.
+        $returnCharges = ReturnChargeReceipt::where('status', ReturnChargeReceipt::STATUS_RECEIVED)->where('payment_method', '!=', 'wallet')->get();
 
         $userIds = $deposits->pluck('user_id')->merge($topups->pluck('user_id'))->merge($withdraws->pluck('user_id'))
-            ->merge($marketerPayouts->pluck('marketer_id'))->filter()->unique();
+            ->merge($marketerPayouts->pluck('marketer_id'))->merge($returnCharges->pluck('dropshipper_id'))->filter()->unique();
         $users = User::whereIn('id', $userIds)->pluck('name', 'id')->all();
         $userName = fn ($id) => $users[$id] ?? ('User #' . $id);
 
@@ -352,6 +357,16 @@ class CashflowReportService
                 'reference' => $t->trx_id,
                 'method' => $t->payment_method,
                 'detail' => "Wallet top-up #{$t->id}",
+            ]);
+        }
+        foreach ($returnCharges as $r) {
+            $push('return_charge', $r->received_at, (float) $r->amount, [
+                'party' => $userName($r->dropshipper_id),
+                'party_type' => 'dropshipper',
+                'party_id' => $r->dropshipper_id,
+                'reference' => $r->trx_id,
+                'method' => $r->payment_method,
+                'detail' => 'Return charge for ' . count((array) $r->orders) . ' order(s)',
             ]);
         }
         foreach ($withdraws as $w) {

@@ -118,7 +118,7 @@ class AdminMoneyBoardService
         $penalties = OrderReturnPenalty::with(['order.user', 'order.items.product.vendor', 'order.vendor'])->where('amount', '>', 0)->get();
         $dropOweAdmin = [];
         foreach ($penalties->where('payer', 'dropshipper') as $p) {
-            $this->party($dropOweAdmin, $p->order?->user_id ?: 0, $p->order?->user?->name ?: 'Dropshipper', (float) $p->amount);
+            $this->party($dropOweAdmin, $p->order?->user_id ?: 0, $p->order?->user?->name ?: 'Dropshipper', $p->outstanding());
         }
         $penaltyAdmin = round((float) $penalties->where('payer', 'admin')->sum('amount'), 2);
         foreach ($penalties->whereNotNull('payer') as $p) {

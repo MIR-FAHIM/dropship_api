@@ -381,6 +381,9 @@ class CarrybeeReconcileService
         if (!$penalty) {
             throw new InvalidArgumentException('This order has no CarryBee return charge. Sync with CarryBee first.');
         }
+        if ((float) $penalty->received_amount > 0 && $payer !== 'dropshipper') {
+            throw new InvalidArgumentException('The dropshipper already gave this return charge. Undo that payment on the Return charges page first.');
+        }
         $penalty->update([
             'payer' => $payer,
             'note' => $note,
@@ -486,7 +489,7 @@ class CarrybeeReconcileService
                 'dropshipper_profit' => (float) $b['dropshipper']['profit'],
                 'dropshipper_settlement' => $rs ? ['amount' => (float) $rs->settleable_amount, 'status' => $rs->status] : null,
                 'platform_profit' => (float) $b['platform']['net_profit'],
-                'penalty' => ($p = $penalties[$o->id] ?? null) ? ['amount' => $p->amount, 'payer' => $p->payer, 'note' => $p->note] : null,
+                'penalty' => ($p = $penalties[$o->id] ?? null) ? ['amount' => $p->amount, 'received' => $p->received_amount, 'payer' => $p->payer, 'note' => $p->note] : null,
                 'flags' => ($flags[$o->id] ?? collect())->map(fn ($f) => $f->only(['id', 'party', 'flag', 'recorded', 'correct', 'difference', 'reason', 'status', 'note']))->values()->all(),
                 'vendor_invoice' => $inv ? ['id' => $inv->id, 'number' => $inv->invoice_number, 'status' => $inv->status] : null,
             ];
