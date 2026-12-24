@@ -120,10 +120,9 @@ Route::prefix('admin/sourcing-requests')->middleware('admin')->group(function ()
 // Admin → Ecommerce Domains: client domains connected to the central storefront (read from the store API).
 Route::get('/admin/ecommerce-stores', [\App\Http\Controllers\AdminEcommerceStoreController::class, 'index'])->middleware('admin');
 
-// Freelance marketplace: dropshippers hire verified partners (connect + monitor; payment outside RB for now).
+// Hire Experts: dropshippers see experts' services (never who the expert is) and send the admin a hire request.
 Route::prefix('dropshipper/freelance')->group(function () {
-    Route::get('/freelancers', [\App\Http\Controllers\FreelanceController::class, 'freelancers']);
-    Route::get('/freelancers/{id}', [\App\Http\Controllers\FreelanceController::class, 'freelancer'])->whereNumber('id');
+    Route::get('/services', [\App\Http\Controllers\FreelanceController::class, 'services']);
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'myHires']);
     Route::post('/hires', [\App\Http\Controllers\FreelanceController::class, 'requestHire'])->middleware('throttle:10,1');
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'myHire'])->whereNumber('id');
@@ -159,6 +158,7 @@ Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::patch('/freelancers/{id}/verify', [\App\Http\Controllers\FreelanceController::class, 'adminVerify'])->whereNumber('id');
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'adminHires']);
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'adminHire'])->whereNumber('id');
+    Route::patch('/hires/{id}/status', [\App\Http\Controllers\FreelanceController::class, 'adminSetStatus'])->whereNumber('id');
     Route::post('/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'adminUpdate'])->whereNumber('id');
     Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'adminCancel'])->whereNumber('id');
 });

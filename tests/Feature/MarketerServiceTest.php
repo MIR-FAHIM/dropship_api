@@ -108,10 +108,7 @@ class MarketerServiceTest extends TestCase
     {
         $id = $this->post('/api/marketer/freelance/services', $this->payload(), $this->h($this->partner))->json('data.id');
 
-        $this->postJson('/api/dropshipper/freelance/hires', [
-            'freelancer_id' => $this->partner->id, 'service_id' => $id, 'skill' => 'ad_marketer',
-            'title' => 'Ads for my smartwatch', 'brief' => 'Need 30 orders a day from Facebook.',
-        ], $this->h($this->dropshipper))->assertCreated()->assertJsonPath('data.service_id', $id);
+        $this->postJson('/api/dropshipper/freelance/hires', ['service_id' => $id, 'brief' => 'Need 30 orders a day from Facebook.'], $this->h($this->dropshipper))->assertCreated()->assertJsonPath('data.service_id', $id);
         FreelanceHire::query()->update(['status' => 'completed', 'completed_at' => now(), 'rating' => 5]);
 
         $s = $this->getJson('/api/marketer/freelance/services', $this->h($this->partner))->json('data.services.0.stats');
@@ -122,10 +119,7 @@ class MarketerServiceTest extends TestCase
             ->assertOk()->assertJsonPath('data.status', 'paused');
 
         // A paused service can't be hired for.
-        $this->postJson('/api/dropshipper/freelance/hires', [
-            'freelancer_id' => $this->partner->id, 'service_id' => $id, 'skill' => 'ad_marketer',
-            'title' => 'Another job', 'brief' => 'Second request for the paused service.',
-        ], $this->h($this->dropshipper))->assertStatus(422);
+        $this->postJson('/api/dropshipper/freelance/hires', ['service_id' => $id, 'brief' => 'Second request for the paused service.'], $this->h($this->dropshipper))->assertStatus(422);
     }
 
     public function test_unused_service_can_be_deleted_and_files_are_removed(): void

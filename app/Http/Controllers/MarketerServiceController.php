@@ -113,7 +113,7 @@ class MarketerServiceController extends Controller
             return $this->failed('Service not found.', 404);
         }
         if (Hire::where('service_id', $service->id)->exists()) {
-            return $this->failed('Dropshippers have already hired you for this service, so it keeps its history. Pause it instead.', 422);
+            return $this->failed('This service already has hire requests, so it keeps its history. Pause it instead.', 422);
         }
         $files = [$service->cover_image, $service->proof_image];
         $service->delete();
@@ -124,7 +124,7 @@ class MarketerServiceController extends Controller
 
     /* ----------------------------------------------------------------- */
 
-    /** Card + details data for one service (also used by the dropshipper side later). */
+    /** One service for the partner who made it. Dropshippers get less: see FreelanceController::serviceForDropshipper. */
     public static function present(Service $s, ?array $stats = null): array
     {
         return [
