@@ -6,6 +6,7 @@ use App\Http\Controllers\PartnerApiController;
 use App\Models\Category;
 use App\Models\Order;
 use App\Models\OrderStatus;
+use App\Models\PartnerStore;
 use App\Models\Product;
 use App\Models\ResellerTransaction;
 use App\Models\User;
@@ -24,6 +25,8 @@ class ConnectorTools
 
     private const TIMEZONE = 'Asia/Dhaka';
     private const PAGE_SIZE = 10;
+    /** Made by the website project: node scripts/partner-guide-for-claude.mjs. Do not edit it by hand. */
+    private const WEBSITE_GUIDE = 'guides/partner-api.md';
 
     public function __construct(private OrderAccountingService $accounting)
     {
@@ -31,6 +34,7 @@ class ConnectorTools
 
     private function tools(): array
     {
+        $topics = array_keys($this->websiteTopics());
         $page = ['type' => 'integer', 'minimum' => 1, 'description' => 'Page number, starting at 1.'];
         $date = fn (string $which) => ['type' => 'string', 'format' => 'date', 'description' => "{$which} order date, YYYY-MM-DD, Bangladesh time."];
 
@@ -113,6 +117,75 @@ class ConnectorTools
                 'properties' => [],
                 'rules' => [],
             ],
+            'website_connection_guide' => [
+                'method' => 'websiteGuide',
+                'title' => 'Guide: connect my own website',
+                'description' => 'How a dropshipper connects their own online shop (WordPress/WooCommerce, Shopify, Wix, Laravel, custom or any other) to ResellerBrain through the API: whether it is possible, who does what, prices, orders, delivery charge, errors, and code for their developer. Use it for any question about connecting a website or the API. Read the topic that fits before answering, and answer in the person\'s own language with simple words.',
+                'properties' => ['topic' => ['type' => 'string', 'enum' => $topics, 'description' => 'Default start, which also says what each topic is about. website_types and questions suit shop owners.']],
+                'rules' => ['topic' => ['nullable', 'string', 'in:' . implode(',', $topics)]],
+            ],
+            'get_my_website' => [
+                'method' => 'getWebsite',
+                'title' => 'Check my website connection',
+                'description' => 'Whether the signed-in dropshipper\'s own website is connected: keys made, switched on or off, last request that arrived, and orders received from it. Use it when the website or its orders do not work. The API keys are never shown.',
+                'properties' => [],
+                'rules' => [],
+            ],
+        ];
+    }
+
+    /** Without a topic: the start page and the list of topics, so Claude can choose the next one. */
+    private function websiteGuide(array $input): array
+    {
+        $topics = $this->websiteTopics();
+        $topic = $input['topic'] ?? 'start';
+
+        return [
+            'topic' => $topic,
+            'guide' => $topics[$topic]['text'],
+            'topics' => array_map(fn ($t) => $t['about'], $topics),
+            'page_to_share_with_a_developer' => $this->website('developers/partner-api'),
+            'page_with_the_keys' => $this->website('app/my-website'),
+        ];
+    }
+
+    private function websiteTopics(): array
+    {
+        $parts = preg_split('/^=== (\w+) \| (.+?)\R/mu', file_get_contents(resource_path(self::WEBSITE_GUIDE)), -1, PREG_SPLIT_DELIM_CAPTURE);
+        $topics = [];
+        for ($i = 1; $i + 2 < count($parts); $i += 3) {
+            $topics[$parts[$i]] = ['about' => $parts[$i + 1], 'text' => trim($parts[$i + 2])];
+        }
+
+        return $topics;
+    }
+
+    /** Never the keys, and only whether a webhook address is saved: that address can hold a secret of its own. */
+    private function getWebsite(array $input, User $user): array
+    {
+        $page = $this->website('app/my-website');
+        $store = PartnerStore::where('user_id', $user->id)->first();
+        if (!$store) {
+            return ['connected' => false, 'meaning' => 'No keys were made yet. Save a store name on the My Website page to get them.', 'page' => $page];
+        }
+
+        $orders = Order::where('user_id', $user->id)->where('order_number', 'like', "ORD-P{$store->id}-%");
+
+        return [
+            'store_name' => $store->store_name,
+            'domain' => $store->store_domain,
+            'keys_made' => $this->time($store->created_at),
+            'switched_on' => $store->is_active,
+            'last_accepted_request' => $this->time($store->last_sync_at),
+            'webhook_address_saved' => (bool) $store->webhook_url,
+            'orders_received_from_website' => (clone $orders)->count(),
+            'last_order_from_website' => $this->time($orders->max('created_at')),
+            'meaning' => match (true) {
+                !$store->is_active => 'The connection is switched off, so every request gets 403. Switch it on on the My Website page.',
+                !$store->last_sync_at => 'The keys were made, but no request with correct keys has arrived yet. The developer still has to connect the website, or the keys on the server are wrong.',
+                default => 'The keys work. Refused orders are not listed here: the reason is in the answer the website got.',
+            },
+            'page' => $page,
         ];
     }
 

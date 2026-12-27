@@ -1,6 +1,7 @@
 # ResellerBrain in Claude (connector)
 
-A dropshipper adds ResellerBrain to Claude, signs in, and asks about products, their own orders and wallet.
+A dropshipper adds ResellerBrain to Claude, signs in, and asks about products, their own orders and wallet, and how to
+connect their own website.
 Read-only: nothing can be ordered, paid or changed.
 
 **Address to add in Claude:** `https://apidropship.resellerbrain.com/public/api/mcp`
@@ -22,6 +23,9 @@ Everyone uses their own Claude account; ResellerBrain pays for no AI use.
 - `ConnectorOAuthController` + `ConnectorAuthService`: sign-in (OAuth 2.1, code + PKCE). Only Claude's own return
   addresses, or a program on the user's own computer, can receive a code.
 - `ConnectorTools`: the tools. Orders and wallet always start from the signed-in user, never from an id Claude sends.
+- `website_connection_guide` reads `resources/guides/partner-api.md`, the text version of https://resellerbrain.com/developers/partner-api.
+  After a change in that page, make it again in the website project with `scripts/partner-guide-for-claude.mjs`.
+- `get_my_website` shows whether their website is connected, never the keys or the webhook address.
 - Keys work only on the address they were made for, last 1 hour and renew themselves for up to 90 days without use. Only hashes are stored.
 - A new password, a switched-off account or a removed account ends the connection.
 - Activity log: the admin dropshipper activity report gets `claude.connected`, `claude.connect_failed` (wrong password or account off), `claude.disconnect` and `claude.used` (once a day per dropshipper). What they ask Claude is never sent to us or stored.

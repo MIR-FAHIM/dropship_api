@@ -2,12 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\PartnerApiController;
 use App\Models\Category;
 use App\Models\ConnectorGrant;
 use App\Models\DeliveryAssignedInfo;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderStatus;
+use App\Models\PartnerStore;
 use App\Models\Product;
 use App\Models\ResellerTransaction;
 use App\Models\User;
@@ -256,7 +258,7 @@ class ClaudeConnectorTest extends TestCase
     public function test_every_tool_is_marked_read_only_with_a_title(): void
     {
         $tools = $this->rpc($this->key(), 'tools/list')->json('result.tools');
-        $this->assertSame(['search_products', 'get_product', 'list_categories', 'list_my_orders', 'get_my_order', 'get_my_wallet'], array_column($tools, 'name'));
+        $this->assertSame(['search_products', 'get_product', 'list_categories', 'list_my_orders', 'get_my_order', 'get_my_wallet', 'website_connection_guide', 'get_my_website'], array_column($tools, 'name'));
         foreach ($tools as $tool) {
             $this->assertNotEmpty($tool['title']);
             $this->assertTrue($tool['annotations']['readOnlyHint']);
@@ -319,6 +321,52 @@ class ClaudeConnectorTest extends TestCase
             $raw .= $this->rpc($key, 'tools/call', ['name' => $name, 'arguments' => $args + ['user_id' => $this->other->id, 'reseller_id' => $this->other->id]])->getContent();
         }
         foreach (['ORD-OTHER', '7777', '01788888888', 'HOUSE 5', 'SUPPLIERSHOP', 'STAFFNOTE'] as $private) {
+            $this->assertStringNotContainsString($private, $raw);
+        }
+    }
+
+    public function test_claude_can_explain_how_to_connect_a_website(): void
+    {
+        $key = $this->key();
+        $start = $this->tool($key, 'website_connection_guide');
+        $this->assertSame('start', $start['topic']);
+        $this->assertStringEndsWith('/developers/partner-api', $start['page_to_share_with_a_developer']);
+
+        $all = '';
+        foreach (array_keys($start['topics']) as $topic) {
+            $text = $this->tool($key, 'website_connection_guide', ['topic' => $topic])['guide'];
+            $this->assertGreaterThan(200, strlen($text), $topic);
+            $all .= $text;
+        }
+        // The guide is a text file: it must follow the real charges, addresses and error codes.
+        $inside = (int) PartnerApiController::DELIVERY_INSIDE_DHAKA;
+        $outside = (int) PartnerApiController::DELIVERY_OUTSIDE_DHAKA;
+        foreach (["৳{$inside} inside Dhaka, ৳{$outside} elsewhere", (PartnerApiController::COD_RATE * 100) . '% of the total', 'WooCommerce', 'Shopify', 'external_order_id', '/orders/create', 'X-RB-API-SECRET', '422:'] as $needed) {
+            $this->assertStringContainsString($needed, $all);
+        }
+        $this->assertToolError($key, 'website_connection_guide', ['topic' => 'nope']);
+    }
+
+    public function test_claude_sees_only_my_own_website_connection_and_never_its_keys(): void
+    {
+        $key = $this->key();
+        $store = fn (User $user, array $more = []) => PartnerStore::create($more + ['user_id' => $user->id, 'store_name' => "Shop {$user->id}", 'api_key' => "PUBKEY{$user->id}",
+            'api_secret' => 'SECRETKEY', 'webhook_secret' => 'HOOKKEY', 'webhook_url' => 'https://a.test/hook?token=HOOKTOKEN', 'is_active' => true]);
+        $store($this->other);
+        $this->assertFalse($this->tool($key, 'get_my_website')['connected']);
+
+        $mine = $store($this->me);
+        $this->assertStringContainsString('no request', $this->tool($key, 'get_my_website')['meaning']);
+        Order::where('order_number', 'ORD-MINE')->update(['order_number' => "ORD-P{$mine->id}-20261227-ABCDE"]);
+        $mine->update(['last_sync_at' => now()]);
+        $answer = $this->tool($key, 'get_my_website');
+        $this->assertSame([$mine->store_name, true, 1, true], [$answer['store_name'], $answer['switched_on'], $answer['orders_received_from_website'], $answer['webhook_address_saved']]);
+        $this->assertStringContainsString('keys work', $answer['meaning']);
+
+        $mine->update(['is_active' => false]);
+        $raw = $this->rpc($key, 'tools/call', ['name' => 'get_my_website', 'arguments' => ['user_id' => $this->other->id]])->getContent();
+        $this->assertStringContainsString('switched off', $raw);
+        foreach (['PUBKEY', 'SECRETKEY', 'HOOKKEY', 'HOOKTOKEN', $this->other->id . '"'] as $private) {
             $this->assertStringNotContainsString($private, $raw);
         }
     }
