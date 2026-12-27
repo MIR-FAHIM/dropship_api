@@ -29,8 +29,11 @@ class FreelanceHire extends Model
     protected $fillable = [
         'dropshipper_id', 'freelancer_id', 'service_id', 'mode', 'skill', 'title', 'brief', 'budget_note', 'preferred_time', 'status',
         'decline_reason', 'cancel_reason', 'cancelled_by', 'accepted_at', 'completed_at', 'cancelled_at',
-        'last_update_at', 'rating', 'review', 'reviewed_at',
+        'last_update_at', 'rating', 'review', 'reviewed_at', 'quote',
     ];
+
+    /** Has the expert's base rate and our markup: only hireDetail() decides who sees what of it. */
+    protected $hidden = ['quote'];
 
     protected $casts = [
         'accepted_at' => 'datetime',
@@ -39,6 +42,7 @@ class FreelanceHire extends Model
         'last_update_at' => 'datetime',
         'reviewed_at' => 'datetime',
         'rating' => 'integer',
+        'quote' => 'array',
     ];
 
     protected $appends = ['is_quiet'];

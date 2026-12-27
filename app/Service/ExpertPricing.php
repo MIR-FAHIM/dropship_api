@@ -1,0 +1,84 @@
+<?php
+
+namespace App\Service;
+
+use App\Models\AppSetting;
+use App\Models\MarketerProfile;
+
+/**
+ * What a dropshipper pays for an ad expert: the expert's own rate + ResellerBrain's markup.
+ * General markup: Admin → Freelance marketplace → Prices. One expert can have their own markup.
+ */
+class ExpertPricing
+{
+    public const DOLLAR_KEY = 'expert_dollar_markup';
+    public const FEE_KEY = 'expert_fee_markup_percent';
+    public const DEFAULT_DOLLAR_MARKUP = 10.0; // ৳ on each dollar
+    public const DEFAULT_FEE_PERCENT = 5.0;    // % on the service charge, like products
+
+    /** @return array{dollar_markup: float, fee_markup_percent: float} */
+    public static function general(): array
+    {
+        return [
+            'dollar_markup' => (float) AppSetting::getValue(self::DOLLAR_KEY, (string) self::DEFAULT_DOLLAR_MARKUP),
+            'fee_markup_percent' => (float) AppSetting::getValue(self::FEE_KEY, (string) self::DEFAULT_FEE_PERCENT),
+        ];
+    }
+
+    /** Has the expert set a dollar rate and a service charge? */
+    public static function isSet(?MarketerProfile $p): bool
+    {
+        return $p && $p->base_dollar_rate > 0
+            && ($p->fee_model === 'flat' ? $p->fee_flat !== null : ($p->fee_model === 'slab' && !empty($p->fee_slabs)));
+    }
+
+    /** Everything, for admins and to keep with a hire: base, markup and what the dropshipper sees. */
+    public static function full(MarketerProfile $p, ?array $general = null): ?array
+    {
+        if (!self::isSet($p)) {
+            return null;
+        }
+        $general ??= self::general();
+        $dollarMarkup = $p->dollar_markup ?? $general['dollar_markup'];
+        $percent = $p->fee_markup_percent ?? $general['fee_markup_percent'];
+        // Service charges are shown in whole taka, rounded up like product prices.
+        $fee = fn ($base) => (float) ceil(round((float) $base * (1 + $percent / 100), 2));
+
+        return [
+            'base_dollar_rate' => (float) $p->base_dollar_rate,
+            'dollar_markup' => (float) $dollarMarkup,
+            'dollar_rate' => round((float) $p->base_dollar_rate + $dollarMarkup, 2),
+            'fee_model' => $p->fee_model,
+            'fee_markup_percent' => (float) $percent,
+            'base_fee' => $p->fee_model === 'flat' ? (float) $p->fee_flat : null,
+            'fee' => $p->fee_model === 'flat' ? $fee($p->fee_flat) : null,
+            'slabs' => $p->fee_model === 'slab' ? array_map(fn ($s) => [
+                'up_to_usd' => $s['up_to_usd'], 'base_fee' => (float) $s['fee'], 'fee' => $fee($s['fee']),
+            ], $p->fee_slabs) : [],
+        ];
+    }
+
+    /** Only the prices a dropshipper may see: no base rate, no markup. */
+    public static function forDropshipper(?array $full): ?array
+    {
+        return $full === null ? null : [
+            'dollar_rate' => $full['dollar_rate'],
+            'fee_model' => $full['fee_model'],
+            'fee' => $full['fee'],
+            'slabs' => array_map(fn ($s) => ['up_to_usd' => $s['up_to_usd'], 'fee' => $s['fee']], $full['slabs']),
+        ];
+    }
+
+    /** $135,000 → "$100K+". Null under $1,000. */
+    public static function spendBadge(?float $usd): ?string
+    {
+        foreach ([1000000 => '$1M+', 500000 => '$500K+', 250000 => '$250K+', 100000 => '$100K+', 50000 => '$50K+', 25000 => '$25K+',
+            10000 => '$10K+', 5000 => '$5K+', 1000 => '$1K+'] as $min => $label) {
+            if ((float) $usd >= $min) {
+                return $label;
+            }
+        }
+
+        return null;
+    }
+}

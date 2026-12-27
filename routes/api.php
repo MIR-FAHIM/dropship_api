@@ -123,6 +123,9 @@ Route::get('/admin/ecommerce-stores', [\App\Http\Controllers\AdminEcommerceStore
 // Hire Experts: dropshippers see experts' services (never who the expert is) and send the admin a hire request.
 Route::prefix('dropshipper/freelance')->group(function () {
     Route::get('/services', [\App\Http\Controllers\FreelanceController::class, 'services']);
+    // Ad experts: first name, level, checked screenshots and the final price
+    Route::get('/experts', [\App\Http\Controllers\AdExpertController::class, 'index']);
+    Route::get('/experts/{id}', [\App\Http\Controllers\AdExpertController::class, 'show'])->whereNumber('id');
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'myHires']);
     Route::post('/hires', [\App\Http\Controllers\FreelanceController::class, 'requestHire'])->middleware('throttle:10,1');
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'myHire'])->whereNumber('id');
@@ -156,6 +159,13 @@ Route::prefix('admin/whatsapp')->middleware('admin')->group(function () {
 Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::get('/freelancers', [\App\Http\Controllers\FreelanceController::class, 'adminFreelancers']);
     Route::patch('/freelancers/{id}/verify', [\App\Http\Controllers\FreelanceController::class, 'adminVerify'])->whereNumber('id');
+    // Ad experts: check screenshots and service pictures; markup and checked ad spend are for accounts admins
+    Route::get('/experts/{id}', [\App\Http\Controllers\AdExpertController::class, 'adminShow'])->whereNumber('id')->middleware('admin:accounts');
+    Route::patch('/experts/{id}', [\App\Http\Controllers\AdExpertController::class, 'adminSave'])->whereNumber('id')->middleware('admin:accounts');
+    Route::patch('/proofs/{id}', [\App\Http\Controllers\AdExpertController::class, 'reviewProof'])->whereNumber('id')->middleware('admin:accounts');
+    Route::patch('/services/{id}/images', [\App\Http\Controllers\AdExpertController::class, 'reviewService'])->whereNumber('id')->middleware('admin:accounts');
+    Route::get('/pricing', [\App\Http\Controllers\AdExpertController::class, 'pricing'])->middleware('admin:accounts');
+    Route::put('/pricing', [\App\Http\Controllers\AdExpertController::class, 'savePricing'])->middleware('admin:accounts');
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'adminHires']);
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'adminHire'])->whereNumber('id');
     Route::patch('/hires/{id}/status', [\App\Http\Controllers\FreelanceController::class, 'adminSetStatus'])->whereNumber('id');
@@ -224,6 +234,11 @@ Route::prefix('marketer')->name('marketer.panel.')->group(function () {
     // Freelance marketplace: own listing + hire requests from dropshippers
     Route::get('/freelance/profile', [\App\Http\Controllers\FreelanceController::class, 'myListing'])->name('freelance.profile');
     Route::put('/freelance/profile', [\App\Http\Controllers\FreelanceController::class, 'saveListing'])->name('freelance.profile.save');
+    // Ad expert profile: first name, charge, dollar rate, screenshots
+    Route::get('/freelance/ad-profile', [\App\Http\Controllers\AdExpertController::class, 'mine'])->name('freelance.ad-profile');
+    Route::put('/freelance/ad-profile', [\App\Http\Controllers\AdExpertController::class, 'save'])->name('freelance.ad-profile.save');
+    Route::post('/freelance/proofs', [\App\Http\Controllers\AdExpertController::class, 'addProof'])->middleware('throttle:40,1')->name('freelance.proofs.store');
+    Route::delete('/freelance/proofs/{id}', [\App\Http\Controllers\AdExpertController::class, 'deleteProof'])->whereNumber('id')->name('freelance.proofs.destroy');
     // Services the partner offers (mockup, descriptions, ad-account proof, YouTube video)
     Route::get('/freelance/services', [\App\Http\Controllers\MarketerServiceController::class, 'index'])->name('freelance.services');
     Route::post('/freelance/services', [\App\Http\Controllers\MarketerServiceController::class, 'store'])->middleware('throttle:20,1')->name('freelance.services.store');

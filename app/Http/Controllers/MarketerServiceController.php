@@ -50,7 +50,9 @@ class MarketerServiceController extends Controller
             'proof_image' => $request->hasFile('proof_image')
                 ? $request->file('proof_image')->store("marketer-services/{$userId}", 'public') : null,
             'status' => Service::STATUS_ACTIVE,
+            'images_status' => 'pending',
         ]);
+        $this->askReview($request, $service);
 
         return $this->ok('Service added', self::present($service->fresh()), 201);
     }
@@ -82,7 +84,15 @@ class MarketerServiceController extends Controller
             $old[] = $service->proof_image;
             $service->proof_image = null;
         }
+        // New pictures are checked by an admin first: a name or number inside a picture can not be hidden by code.
+        $newPictures = $request->hasFile('cover_image') || $request->hasFile('proof_image');
+        if ($newPictures) {
+            $service->fill(['images_status' => 'pending', 'images_reject_reason' => null]);
+        }
         $service->save();
+        if ($newPictures) {
+            $this->askReview($request, $service);
+        }
         $this->deleteFiles($old);
 
         return $this->ok('Service updated', self::present($service->fresh(), self::statsFor([$service->id])[$service->id] ?? null));
@@ -140,6 +150,8 @@ class MarketerServiceController extends Controller
             'price_from' => $s->price_from,
             'delivery_days' => $s->delivery_days,
             'status' => $s->status,
+            'images_status' => $s->images_status,
+            'images_reject_reason' => $s->images_reject_reason,
             'created_at' => $s->created_at,
             'updated_at' => $s->updated_at,
             'stats' => $stats ?? self::emptyStats(),
@@ -211,6 +223,15 @@ class MarketerServiceController extends Controller
             'price_from' => isset($data['price_from']) && $data['price_from'] !== '' ? round((float) $data['price_from'], 2) : null,
             'delivery_days' => isset($data['delivery_days']) && $data['delivery_days'] !== '' ? (int) $data['delivery_days'] : null,
         ];
+    }
+
+    private function askReview(Request $request, Service $service): void
+    {
+        $u = $request->user();
+        app(\App\Service\NotificationService::class)->createAdminNotifications([
+            'title' => 'Service pictures to check', 'subtitle' => ($u->business_name ?: $u->name) . ": {$service->title}", 'created_by' => $u->id,
+            'is_seen' => false, 'type' => 'freelance', 'is_active' => true, 'image' => null, 'module' => 'freelance',
+        ]);
     }
 
     private function mine(Request $request, int $id): ?Service

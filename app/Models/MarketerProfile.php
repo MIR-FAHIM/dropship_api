@@ -28,7 +28,9 @@ class MarketerProfile extends Model
         'ad_spend_usd', 'campaigns_run', 'niche', 'campaign_type', 'campaign_screenshot',
         'level', 'level_source', 'application_status', 'rejection_reason', 'reviewed_by', 'reviewed_at',
         'headline', 'bio', 'skills', 'services', 'freelance_listed',
-    ];
+        'display_name', 'experience_years', 'platforms', 'tracking', 'capabilities', 'fee_model', 'fee_flat', 'fee_slabs', 'base_dollar_rate',
+        'min_daily_budget_usd', 'launch_hours_min', 'launch_hours_max', 'scaling_note',
+    ]; // markup and checked ad spend are set by admins only (forceFill)
 
     protected $casts = [
         'ad_spend_usd' => 'float',
@@ -38,11 +40,32 @@ class MarketerProfile extends Model
         'services' => 'array',
         'freelance_listed' => 'boolean',
         'freelance_verified_at' => 'datetime',
+        'experience_years' => 'integer',
+        'platforms' => 'array',
+        'tracking' => 'array',
+        'capabilities' => 'array',
+        'fee_flat' => 'float',
+        'fee_slabs' => 'array',
+        'base_dollar_rate' => 'float',
+        'dollar_markup' => 'float',
+        'fee_markup_percent' => 'float',
+        'min_daily_budget_usd' => 'float',
+        'launch_hours_min' => 'integer',
+        'launch_hours_max' => 'integer',
+        'verified_spend_usd' => 'float',
     ];
 
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    /** Ad experts a dropshipper may see: approved, listed, verified, not blocked, profile filled in. */
+    public function scopeVisibleAdExpert($q)
+    {
+        return $q->where('application_status', self::STATUS_APPROVED)->where('freelance_listed', true)->whereNotNull('freelance_verified_at')
+            ->whereNotNull('display_name')->whereNotNull('base_dollar_rate')->whereJsonContains('skills', 'ad_marketer')
+            ->whereHas('user', fn ($u) => $u->where('user_type', 'marketer')->where('banned', 0));
     }
 
     public static function levelFor(float $adSpendUsd, int $campaigns): string

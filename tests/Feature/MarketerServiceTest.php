@@ -108,6 +108,7 @@ class MarketerServiceTest extends TestCase
     {
         $id = $this->post('/api/marketer/freelance/services', $this->payload(), $this->h($this->partner))->json('data.id');
 
+        MarketerService::whereKey($id)->update(['images_status' => 'approved']); // an admin checked the pictures
         $this->postJson('/api/dropshipper/freelance/hires', ['service_id' => $id, 'brief' => 'Need 30 orders a day from Facebook.'], $this->h($this->dropshipper))->assertCreated()->assertJsonPath('data.service_id', $id);
         FreelanceHire::query()->update(['status' => 'completed', 'completed_at' => now(), 'rating' => 5]);
 

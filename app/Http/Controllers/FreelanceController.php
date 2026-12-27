@@ -5,8 +5,10 @@ namespace App\Http\Controllers;
 use App\Models\FreelanceHire as Hire;
 use App\Models\FreelanceHireUpdate;
 use App\Models\MarketerProfile;
+use App\Models\MarketerProof;
 use App\Models\MarketerService;
 use App\Models\User;
+use App\Service\ExpertPricing;
 use App\Service\ExpertPublicText;
 use App\Service\NotificationService;
 use Illuminate\Database\Eloquent\Builder;
@@ -68,7 +70,7 @@ class FreelanceController extends Controller
         return $this->hireList($request, Hire::where('dropshipper_id', $request->user()->id), 'dropshipper');
     }
 
-    /** POST /dropshipper/freelance/hires {service_id, brief, budget_note, preferred_time} — a request to the admin, not to the expert. */
+    /** POST /dropshipper/freelance/hires {service_id or expert_id, brief, budget_note, preferred_time} — a request to the admin, not to the expert. */
     public function requestHire(Request $request): JsonResponse
     {
         if ($deny = $this->asDropshipper($request)) {
@@ -76,7 +78,8 @@ class FreelanceController extends Controller
         }
         try {
             $data = $request->validate([
-                'service_id' => ['required', 'integer'],
+                'service_id' => ['required_without:expert_id', 'integer'],
+                'expert_id' => ['nullable', 'integer'], // an ad expert's profile (AdExpertController)
                 'brief' => ['required', 'string', 'min:5', 'max:3000'],
                 'budget_note' => ['nullable', 'string', 'max:160'],
                 'preferred_time' => ['nullable', 'string', 'max:120'],
@@ -87,22 +90,32 @@ class FreelanceController extends Controller
         } catch (ValidationException $e) {
             return $this->invalid($e);
         }
-        $service = $this->visibleServices()->find($data['service_id']);
-        if (!$service) {
+        $service = $expert = null;
+        if (!empty($data['expert_id'])) {
+            $expert = MarketerProfile::with('user')->visibleAdExpert()->find($data['expert_id']);
+            if (!$expert || !ExpertPricing::isSet($expert)) {
+                return $this->failed('This expert is not available now.', 422, ['expert_id' => ['Choose an expert from the list.']]);
+            }
+        } elseif (!$service = $this->visibleServices()->find($data['service_id'])) {
             return $this->failed('This service is not available.', 422, ['service_id' => ['Choose a service from the list.']]);
         }
+        $partner = $expert?->user ?? $service->partner;
+        $skill = $expert ? 'ad_marketer' : ($service->skill ?? $partner->marketerProfile->skills[0] ?? 'other');
+        $title = $expert ? "Ad expert: {$expert->display_name}" : $service->title;
         $me = $request->user();
-        $hire = DB::transaction(function () use ($me, $service, $data) {
+        $hire = DB::transaction(function () use ($me, $service, $expert, $partner, $skill, $title, $data) {
             // Two clicks at the same time: the second waits here, then finds the first request.
             User::whereKey($me->id)->lockForUpdate()->first(['id']);
-            if ($this->openRequestExists($me->id, $service->id)) {
+            if ($this->openRequestExists($me->id, $partner->id, $service?->id)) {
                 return null;
             }
 
             return Hire::create([
-                'dropshipper_id' => $me->id, 'freelancer_id' => $service->user_id, 'service_id' => $service->id, 'mode' => Hire::MODE_ADMIN,
-                'skill' => $service->skill ?? $service->partner->marketerProfile->skills[0] ?? 'other',
-                'title' => $this->publicTitle($service), // the dropshipper sees this title later too
+                'dropshipper_id' => $me->id, 'freelancer_id' => $partner->id, 'service_id' => $service?->id, 'mode' => Hire::MODE_ADMIN,
+                'skill' => $skill,
+                // The rates of today stay with this request when the expert or the admin changes them later.
+                'quote' => $skill === 'ad_marketer' ? ExpertPricing::full($expert ?? $partner->marketerProfile) : null,
+                'title' => $expert ? $title : $this->publicTitle($service), // the dropshipper sees this title later too
                 'brief' => trim($data['brief']), 'budget_note' => trim((string) ($data['budget_note'] ?? '')) ?: null,
                 'preferred_time' => trim((string) ($data['preferred_time'] ?? '')) ?: null, 'status' => Hire::STATUS_REQUESTED,
             ]);
@@ -111,7 +124,7 @@ class FreelanceController extends Controller
             return $this->failed('You already sent a request for this. ResellerBrain will contact you.', 422);
         }
         $who = $me->business_name ?: $me->name;
-        $this->notifyAdmins($me->id, 'Expert hire request', "{$who} wants to hire " . ($service->partner->business_name ?: $service->partner->name) . ": {$service->title}");
+        $this->notifyAdmins($me->id, 'Expert hire request', "{$who} wants to hire " . ($partner->business_name ?: $partner->name) . ": {$title}");
 
         return $this->ok('Request sent to ResellerBrain', $this->hireDetail($hire->fresh(), 'dropshipper'), 201);
     }
@@ -324,7 +337,7 @@ class FreelanceController extends Controller
 
     /* ======================= Admin ======================= */
 
-    /** GET /admin/freelance/freelancers?status=waiting|verified|all&search= */
+    /** GET /admin/freelance/freelancers?status=waiting|pictures|verified|all&search= */
     public function adminFreelancers(Request $request): JsonResponse
     {
         $q = User::with('marketerProfile')->where('user_type', 'marketer')
@@ -332,6 +345,7 @@ class FreelanceController extends Controller
                 ->where(fn ($w) => $w->where('freelance_listed', true)->orWhereNotNull('freelance_verified_at')));
         match ((string) $request->input('status', 'all')) {
             'waiting' => $q->whereHas('marketerProfile', fn ($p) => $p->where('freelance_listed', true)->whereNull('freelance_verified_at')),
+            'pictures' => $q->where(fn ($w) => $w->whereIn('id', $this->partnersWithPictures())),
             'verified' => $q->whereHas('marketerProfile', fn ($p) => $p->whereNotNull('freelance_verified_at')),
             default => null,
         };
@@ -341,14 +355,34 @@ class FreelanceController extends Controller
         }
         $rows = $q->latest('id')->paginate(max(1, min(100, (int) $request->input('per_page', 30))));
         $stats = $this->statsFor($rows->getCollection()->pluck('id')->all());
+        $pictures = $this->waitingPictures($rows->getCollection()->pluck('id')->all());
         $rows->setCollection($rows->getCollection()->map(fn (User $u) => $this->card($u, $stats[$u->id] ?? null) + [
             'freelance_listed' => (bool) $u->marketerProfile?->freelance_listed,
             'banned' => (int) $u->banned,
+            'display_name' => $u->marketerProfile?->display_name,
+            'pictures_waiting' => $pictures[$u->id] ?? 0,
         ]));
         $waiting = MarketerProfile::where('application_status', MarketerProfile::STATUS_APPROVED)
             ->where('freelance_listed', true)->whereNull('freelance_verified_at')->count();
 
-        return $this->ok('Freelancers', ['freelancers' => $rows, 'waiting' => $waiting]);
+        return $this->ok('Freelancers', ['freelancers' => $rows, 'waiting' => $waiting, 'pictures_waiting' => array_sum($this->waitingPictures())]);
+    }
+
+    /** Screenshots and service pictures an admin has not checked yet, per partner. */
+    private function waitingPictures(?array $ids = null): array
+    {
+        $count = fn ($q) => $q->when($ids !== null, fn ($w) => $w->whereIn('user_id', $ids))->selectRaw('user_id, COUNT(*) AS n')->groupBy('user_id')->pluck('n', 'user_id')->all();
+        $sum = $count(MarketerProof::where('status', MarketerProof::PENDING));
+        foreach ($count(MarketerService::where('images_status', 'pending')) as $id => $n) {
+            $sum[$id] = ($sum[$id] ?? 0) + $n;
+        }
+
+        return array_map('intval', $sum);
+    }
+
+    private function partnersWithPictures(): array
+    {
+        return array_keys($this->waitingPictures());
     }
 
     /** PATCH /admin/freelance/freelancers/{id}/verify {verified} */
@@ -444,7 +478,7 @@ class FreelanceController extends Controller
             return $this->ok('Status saved', $this->hireDetail($hire, 'admin'));
         }
         $wasOpen = in_array($hire->status, Hire::OPEN_STATUSES, true);
-        if (!$wasOpen && in_array($status, Hire::OPEN_STATUSES, true) && $this->openRequestExists($hire->dropshipper_id, $hire->service_id)) {
+        if (!$wasOpen && in_array($status, Hire::OPEN_STATUSES, true) && $this->openRequestExists($hire->dropshipper_id, $hire->freelancer_id, $hire->service_id)) {
             return $this->failed('The dropshipper has a newer open request for this service. Use that one.', 422);
         }
         $note = trim((string) ($data['note'] ?? '')) ?: null;
@@ -607,6 +641,8 @@ class FreelanceController extends Controller
                 ? $hire->service->only(['id', 'title', 'short_description', 'description', 'cover_image', 'proof_image', 'youtube_url', 'price_from', 'delivery_days', 'status'])
                 : ['id' => $hire->service_id, 'title' => $hire->title, 'cover_image' => $hire->service->cover_image]),
             'contact_unlocked' => $unlocked,
+            // Base rate and markup are for admins; the dropshipper sees the final price, an expert neither.
+            'quote' => match ($viewer) { 'admin' => $hire->quote, 'dropshipper' => ExpertPricing::forDropshipper($hire->quote), default => null },
             'updates' => $hire->updates()->with('author:id,name,business_name')->oldest('id')->get()
                 ->map(fn (FreelanceHireUpdate $u) => [
                     'id' => $u->id, 'author_role' => $u->author_role, 'body' => $u->body, 'link' => $u->link, 'created_at' => $u->created_at,
@@ -626,7 +662,7 @@ class FreelanceController extends Controller
     /** Live services of partners that dropshippers may hire. */
     private function visibleServices(): Builder
     {
-        return MarketerService::with('partner.marketerProfile')->where('status', MarketerService::STATUS_ACTIVE)
+        return MarketerService::with('partner.marketerProfile')->where('status', MarketerService::STATUS_ACTIVE)->where('images_status', 'approved')
             ->whereIn('user_id', $this->listedFreelancers()->select('id'));
     }
 
@@ -660,9 +696,9 @@ class FreelanceController extends Controller
         return $text->hasWords($title) ? $title : 'Expert service'; // the title was only a name or a number
     }
 
-    private function openRequestExists(int $dropshipperId, ?int $serviceId): bool
+    private function openRequestExists(int $dropshipperId, int $expertId, ?int $serviceId): bool
     {
-        return Hire::where('dropshipper_id', $dropshipperId)->where('service_id', $serviceId)->whereIn('status', Hire::OPEN_STATUSES)->exists();
+        return Hire::where('dropshipper_id', $dropshipperId)->where('freelancer_id', $expertId)->where('service_id', $serviceId)->whereIn('status', Hire::OPEN_STATUSES)->exists();
     }
 
     /** Jobs an expert may see: the older direct ones. Requests sent to the admin stay with the admin. */

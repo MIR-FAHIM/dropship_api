@@ -16,6 +16,7 @@ class MarketerService extends Model
     protected $fillable = [
         'user_id', 'skill', 'title', 'short_description', 'description', 'cover_image', 'proof_image',
         'youtube_url', 'price_from', 'delivery_days', 'status',
+        'images_status', 'images_reject_reason',
     ];
 
     protected $casts = [
