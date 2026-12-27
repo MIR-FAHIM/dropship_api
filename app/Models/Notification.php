@@ -19,6 +19,7 @@ class Notification extends Model
         'is_active',
         'image',
         'module',
+        'link', // page inside the panel that opens on a click
         'audience', // admin | user (see the add_audience_to_notifications migration)
     ];
 

@@ -27,7 +27,7 @@ class NotificationService
 			'image'      => $data['image'] ?? null,
 			'module'     => $data['module'] ?? null,
 			'audience'   => ($data['audience'] ?? 'user') === 'admin' ? 'admin' : 'user',
-		]);
+		] + (isset($data['link']) ? ['link' => $data['link']] : []));
 		return $notification;
 	}
 

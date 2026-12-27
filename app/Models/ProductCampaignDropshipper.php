@@ -9,13 +9,18 @@ class ProductCampaignDropshipper extends Model
 {
     public const STATUSES = ['invited', 'agreed', 'running', 'stopped'];
 
-    protected $fillable = ['product_id', 'user_id', 'status', 'note', 'sent_count', 'last_sent_at', 'status_changed_at', 'added_by'];
+    /** What the dropshipper can answer on the dashboard: will run ads, needs help, ads are on, not interested. */
+    public const ANSWERS = ['run', 'help', 'running', 'no'];
+
+    protected $fillable = ['product_id', 'user_id', 'status', 'note', 'sent_count', 'last_sent_at', 'status_changed_at', 'added_by', 'seen_at', 'answer', 'answered_at'];
 
     protected $casts = [
         'user_id' => 'integer',
         'sent_count' => 'integer',
         'last_sent_at' => 'datetime',
         'status_changed_at' => 'datetime',
+        'seen_at' => 'datetime',
+        'answered_at' => 'datetime',
     ];
 
     public function product()

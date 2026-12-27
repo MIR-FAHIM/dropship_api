@@ -108,6 +108,8 @@ class ActivityEventCatalog
         'hires.rate' => ['growth', 'হায়ারে রেটিং'],
         'hires.status_change' => ['growth', 'হায়ার স্ট্যাটাস বদল'],
         'sourcing.submit' => ['growth', 'সোর্সিং রিকোয়েস্ট'],
+        'campaign.open' => ['growth', 'ক্যাম্পেইন প্রোডাক্ট খোলা'],
+        'campaign.answer' => ['growth', 'ক্যাম্পেইন প্রোডাক্টে উত্তর'],
         'takecare.submit' => ['growth', 'Take Care ফর্ম জমা'],
         'takecare.task_update' => ['growth', 'Take Care টাস্ক আপডেট'],
         'leaderboard.period_change' => ['growth', 'লিডারবোর্ড সময় বদল'],

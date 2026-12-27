@@ -301,6 +301,10 @@ Route::prefix('me/take-care')->group(function () {
     Route::post('/tasks', [\App\Http\Controllers\TakeCareController::class, 'tasks']);
 });
 
+// Dashboard: products the team asked this dropshipper to advertise, and their answer
+Route::get('/me/campaign-products', [\App\Http\Controllers\MyCampaignController::class, 'index']);
+Route::post('/me/campaign-products/{id}/answer', [\App\Http\Controllers\MyCampaignController::class, 'store'])->whereNumber('id')->middleware('throttle:30,1');
+
 // Support Tickets
 Route::prefix('support-tickets')->group(function () {
     Route::post('/add', [SupportTicketController::class, 'addSupportTicket']);

@@ -20,6 +20,7 @@ use Illuminate\Validation\ValidationException;
  * Product command center, phase 3 (admin product page → "ক্যাম্পেইন ড্রপশিপার"):
  *  - dropshippers the team asked to run a campaign with this product, status invited → agreed → running → stopped;
  *  - their orders of this product counted live from real orders (since they were added, and all time);
+ *  - they see the product on their dashboard as soon as they are added and answer there (MyCampaignController);
  *  - "send to dropshipper": an in-app notification + app push with the product link (WhatsApp is opened by the admin).
  */
 class ProductCampaignController extends Controller
@@ -28,6 +29,7 @@ class ProductCampaignController extends Controller
     private const DELIVERED = [6, 9, 10, 13];
     private const FAILED = [7, 8, 11, 12];
     private const MAX_PER_ADD = 50;
+    private const INTEREST_DAYS = 30;
 
     public function __construct(
         private NotificationService $notifications,
@@ -45,7 +47,8 @@ class ProductCampaignController extends Controller
         return $this->ok('Campaign dropshippers', $this->payload($product));
     }
 
-    /** GET /products/{id}/campaign/candidates?search= — dropshippers not yet in this campaign. */
+    /** GET /products/{id}/campaign/candidates?search= — dropshippers not yet in this campaign.
+     * Most interested first: opened this product most in 30 days, then most active on all products. */
     public function candidates(Request $request, int $id): JsonResponse
     {
         if (!Product::whereKey($id)->exists()) {
@@ -54,17 +57,33 @@ class ProductCampaignController extends Controller
         $search = trim((string) $request->query('search', ''));
         $taken = Campaign::where('product_id', $id)->pluck('user_id');
 
+        $clicks = DB::table('product_clicks')->whereNotNull('clicked_by')->where('created_at', '>=', now()->subDays(self::INTEREST_DAYS))
+            ->groupBy('clicked_by')
+            ->selectRaw('clicked_by, COUNT(*) as all_clicks, SUM(CASE WHEN product_id = ? THEN 1 ELSE 0 END) as this_clicks,
+                MAX(CASE WHEN product_id = ? THEN created_at END) as last_click_at', [$id, $id]);
+
         $users = User::where('user_type', 'dropshipper')
-            ->whereNotIn('id', $taken)
+            ->whereNotIn('users.id', $taken)
+            ->leftJoinSub($clicks, 'k', 'k.clicked_by', '=', 'users.id')
+            // Switched-off accounts can not sign in: only found by searching.
+            ->when($search === '', fn ($q) => $q->where('banned', 0))
             ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$search}%")
-                ->orWhere('phone', 'like', "%{$search}%")->orWhere('id', ctype_digit($search) ? (int) $search : -1)))
-            ->orderByDesc('id')->limit(20)->get(['id', 'name', 'phone', 'banned']);
+                ->orWhere('phone', 'like', "%{$search}%")->orWhere('users.id', ctype_digit($search) ? (int) $search : -1)))
+            ->orderByRaw('COALESCE(k.this_clicks, 0) DESC, COALESCE(k.all_clicks, 0) DESC')
+            ->orderByDesc('users.id')->limit(30)
+            ->get(['users.id', 'name', 'phone', 'banned', 'k.this_clicks', 'k.all_clicks', 'k.last_click_at']);
 
         $orders = $this->orderCounts($id, $users->pluck('id'));
+        $allOrders = DB::table('orders')->whereIn('user_id', $users->pluck('id'))->groupBy('user_id')
+            ->selectRaw('user_id, COUNT(*) as n')->pluck('n', 'user_id');
 
         return $this->ok('Candidates', $users->map(fn (User $u) => [
             'id' => $u->id, 'name' => $u->name, 'phone' => $u->phone, 'is_banned' => (bool) $u->banned,
             'orders_all_time' => (int) ($orders[$u->id]->orders ?? 0),
+            'orders_any_product' => (int) ($allOrders[$u->id] ?? 0),
+            'clicks_30d' => (int) $u->this_clicks,
+            'all_clicks_30d' => (int) $u->all_clicks,
+            'last_click_at' => $u->last_click_at,
         ])->values());
     }
 
@@ -124,6 +143,9 @@ class ProductCampaignController extends Controller
         if (isset($data['status']) && $data['status'] !== $row->status) {
             $row->status = $data['status'];
             $row->status_changed_at = now();
+            if ($row->status === 'invited') {
+                $row->fill(['answer' => null, 'answered_at' => null]); // invited again: ask again
+            }
         }
         $row->save();
 
@@ -183,7 +205,7 @@ class ProductCampaignController extends Controller
             $note = $this->notifications->createNotificationSafely([
                 'title' => $title, 'subtitle' => Str::limit($message, 250, '…'), 'created_by' => $admin, 'send_to' => $row->user_id,
                 'is_seen' => false, 'type' => 'product_campaign', 'is_active' => true,
-                'image' => $image, 'module' => 'product',
+                'image' => $image, 'module' => 'product', 'link' => "/app/productdetails/{$product->id}",
             ]);
             if (!$note) {
                 continue;
@@ -230,6 +252,9 @@ class ProductCampaignController extends Controller
                 'sent_count' => $r->sent_count,
                 'last_sent_at' => $r->last_sent_at,
                 'status_changed_at' => $r->status_changed_at,
+                'seen_at' => $r->seen_at,
+                'answer' => $r->answer,
+                'answered_at' => $r->answered_at,
                 'added_by' => $r->addedBy?->name,
                 'created_at' => $r->created_at,
                 'orders' => [
@@ -255,6 +280,8 @@ class ProductCampaignController extends Controller
             'totals' => [
                 'dropshippers' => $list->count(),
                 'running' => $list->where('status', 'running')->count(),
+                'seen' => $list->whereNotNull('seen_at')->count(),
+                'need_help' => $list->where('answer', 'help')->where('status', '!=', 'stopped')->count(),
                 'with_orders' => $list->filter(fn ($r) => $r['orders']['since_added'] > 0)->count(),
                 'orders' => $list->sum(fn ($r) => $r['orders']['since_added']),
                 'delivered' => $list->sum(fn ($r) => $r['orders']['delivered']),
