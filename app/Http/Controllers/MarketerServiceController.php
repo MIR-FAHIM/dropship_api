@@ -165,7 +165,8 @@ class MarketerServiceController extends Controller
             return [];
         }
 
-        return Hire::whereIn('service_id', $ids)
+        // A job that someone else did says nothing about this service.
+        return Hire::whereIn('service_id', $ids)->whereNull('requested_expert_id')
             ->selectRaw("service_id,
                 COUNT(DISTINCT CASE WHEN status IN ('active', 'completed') THEN dropshipper_id END) AS clients_served,
                 SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,

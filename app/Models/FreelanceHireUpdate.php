@@ -7,7 +7,10 @@ use Illuminate\Database\Eloquent\Model;
 /** A progress update / message on a freelance hire (freelancer, dropshipper or admin). */
 class FreelanceHireUpdate extends Model
 {
-    protected $fillable = ['hire_id', 'user_id', 'author_role', 'body', 'link'];
+    public const THREAD_DROPSHIPPER = 'dropshipper';
+    public const THREAD_EXPERT = 'expert'; // the expert and the admin; the dropshipper never sees it
+
+    protected $fillable = ['hire_id', 'user_id', 'author_role', 'thread', 'body', 'link'];
 
     public function author()
     {

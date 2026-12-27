@@ -129,6 +129,8 @@ Route::prefix('dropshipper/freelance')->group(function () {
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'myHires']);
     Route::post('/hires', [\App\Http\Controllers\FreelanceController::class, 'requestHire'])->middleware('throttle:10,1');
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'myHire'])->whereNumber('id');
+    Route::get('/products', [\App\Http\Controllers\HireAssignmentController::class, 'products']);
+    Route::post('/hires/{id}/price', [\App\Http\Controllers\HireAssignmentController::class, 'answerPrice'])->whereNumber('id');
     Route::post('/hires/{id}/complete', [\App\Http\Controllers\FreelanceController::class, 'complete'])->whereNumber('id');
     Route::post('/hires/{id}/review', [\App\Http\Controllers\FreelanceController::class, 'review'])->whereNumber('id');
     Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'dropshipperCancel'])->whereNumber('id');
@@ -169,6 +171,11 @@ Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'adminHires']);
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'adminHire'])->whereNumber('id');
     Route::patch('/hires/{id}/status', [\App\Http\Controllers\FreelanceController::class, 'adminSetStatus'])->whereNumber('id');
+    // Give the job to an expert, correct the form
+    Route::get('/hires/{id}/experts', [\App\Http\Controllers\HireAssignmentController::class, 'candidates'])->whereNumber('id');
+    Route::post('/hires/{id}/assign', [\App\Http\Controllers\HireAssignmentController::class, 'assign'])->whereNumber('id');
+    Route::put('/hires/{id}/form', [\App\Http\Controllers\HireAssignmentController::class, 'saveForm'])->whereNumber('id');
+    Route::get('/products', [\App\Http\Controllers\HireAssignmentController::class, 'adminProducts']);
     Route::post('/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'adminUpdate'])->whereNumber('id');
     Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'adminCancel'])->whereNumber('id');
 });

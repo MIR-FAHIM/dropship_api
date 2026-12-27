@@ -69,6 +69,35 @@ class ExpertPricing
         ];
     }
 
+    /** What the expert gets, in the same shape as the dropshipper's price: own rate and charge, without our markup. */
+    public static function forExpert(?array $full): ?array
+    {
+        return $full === null ? null : [
+            'dollar_rate' => $full['base_dollar_rate'],
+            'fee_model' => $full['fee_model'],
+            'fee' => $full['base_fee'],
+            'slabs' => array_map(fn ($s) => ['up_to_usd' => $s['up_to_usd'], 'fee' => $s['base_fee']], $full['slabs']),
+        ];
+    }
+
+    /** Ad cost + service charge for this ad spend. $price: from forDropshipper() or forExpert(). An estimate, nothing is charged by it. */
+    public static function estimate(?array $price, ?float $usd): ?array
+    {
+        if (!$price || !$usd) {
+            return null;
+        }
+        $fee = $price['fee'];
+        foreach ($price['slabs'] as $s) {
+            $fee = $s['fee']; // above the last step: the last step's charge
+            if ($s['up_to_usd'] === null || $usd <= $s['up_to_usd']) {
+                break;
+            }
+        }
+        $ads = (float) ceil(round($usd * $price['dollar_rate'], 2));
+
+        return ['usd' => $usd, 'ad_cost' => $ads, 'fee' => (float) $fee, 'total' => $ads + $fee];
+    }
+
     /** $135,000 → "$100K+". Null under $1,000. */
     public static function spendBadge(?float $usd): ?string
     {

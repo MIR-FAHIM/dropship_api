@@ -373,9 +373,9 @@ class AdExpertController extends Controller
     /** The dropshipper's open request to the expert (not the ones for a single service). */
     private function openRequests(int $dropshipperId, array $userIds): array
     {
-        return Hire::where('dropshipper_id', $dropshipperId)->whereIn('freelancer_id', $userIds)->whereNull('service_id')->where('mode', Hire::MODE_ADMIN)
-            ->whereIn('status', Hire::OPEN_STATUSES)->get(['id', 'freelancer_id', 'status'])
-            ->mapWithKeys(fn (Hire $h) => [$h->freelancer_id => ['id' => $h->id, 'status' => $h->status]])->all();
+        return Hire::where('dropshipper_id', $dropshipperId)->askedFor($userIds)->whereNull('service_id')->where('mode', Hire::MODE_ADMIN)
+            ->whereIn('status', Hire::OPEN_STATUSES)->get(['id', 'freelancer_id', 'requested_expert_id', 'status'])
+            ->mapWithKeys(fn (Hire $h) => [$h->askedExpertId() => ['id' => $h->id, 'status' => $h->status]])->all();
     }
 
     /** Steps from low to high ad spend; at most one without an end, and it comes last. */

@@ -7,6 +7,7 @@ use App\Models\MarketerProfile;
 use App\Models\MarketerProof;
 use App\Models\MarketerService;
 use App\Models\Notification;
+use App\Models\PartnerProductRequirement;
 use App\Models\User;
 use App\Service\ApiTokenService;
 use App\Service\ExpertPricing;
@@ -60,6 +61,17 @@ class AdExpertTest extends TestCase
     {
         return $this->post('/api/marketer/freelance/proofs', $over + ['kind' => 'spend', 'account_no' => 1, 'image' => $this->png(),
             'metrics' => ['spend_usd' => 1200, 'roas' => ''], 'caption' => 'Account of Pixel Tiger'], $this->h($this->expert));
+    }
+
+    /** The full hire form, for a product that still has to be found. */
+    private function form(): array
+    {
+        $s = PartnerProductRequirement::firstOrCreate(['partner_id' => $this->dropshipper->id, 'product_name' => 'Smart watch'], ['requester_type' => 'dropshipper',
+            'product_image' => 'x.png', 'campaign_platform' => 'facebook_instagram', 'daily_budget_usd' => 5, 'campaign_status' => 'upcoming', 'confirmation_deadline' => '24h',
+            'deadline_at' => now()->addDay(), 'status' => 'pending']);
+
+        return ['platform' => 'facebook', 'campaign' => 'message', 'page_link' => 'facebook.com/myshop', 'category' => 'general', 'sourcing_id' => $s->id,
+            'video' => 'needed', 'daily_budget_usd' => 5, 'days' => 10, 'experience' => 'none'];
     }
 
     private function experts(string $q = ''): array
@@ -182,7 +194,7 @@ class AdExpertTest extends TestCase
     public function test_request_to_an_expert_goes_to_the_admin_and_keeps_the_rates_of_that_day(): void
     {
         $this->saveProfile()->assertOk();
-        $send = fn () => $this->postJson('/api/dropshipper/freelance/hires', ['expert_id' => $this->profileId(), 'brief' => 'Ads for my watch.'], $this->h($this->dropshipper));
+        $send = fn () => $this->postJson('/api/dropshipper/freelance/hires', ['expert_id' => $this->profileId(), 'brief' => 'Ads for my watch.', 'details' => $this->form()], $this->h($this->dropshipper));
         $res = $send()->assertCreated();
         $id = $res->json('data.id');
         $this->assertSame('Ad expert: Shihab', $res->json('data.title'));
@@ -196,7 +208,7 @@ class AdExpertTest extends TestCase
         $p2 = MarketerProfile::create(['user_id' => $two->id, 'application_status' => 'approved', 'freelance_listed' => true, 'skills' => ['ad_marketer'],
             'display_name' => 'Rafi', 'fee_model' => 'flat', 'fee_flat' => 1000, 'base_dollar_rate' => 130]);
         $p2->forceFill(['freelance_verified_at' => now()])->save();
-        $this->postJson('/api/dropshipper/freelance/hires', ['expert_id' => $p2->id, 'brief' => 'Ads please.'], $this->h($this->dropshipper))->assertCreated();
+        $this->postJson('/api/dropshipper/freelance/hires', ['expert_id' => $p2->id, 'brief' => 'Ads please.', 'details' => $this->form()], $this->h($this->dropshipper))->assertCreated();
 
         $this->saveProfile(['base_dollar_rate' => 145])->assertOk();
         $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 20, 'fee_markup_percent' => 20], $this->h($this->admin))->assertOk();
