@@ -85,6 +85,23 @@ class PartnerApiTest extends TestCase
             ->assertStatus(401);
     }
 
+    public function test_keys_of_a_blocked_account_stop_working_until_it_is_active_again(): void
+    {
+        $this->owner->update(['banned' => 1]);
+        foreach (['auth/verify', 'categories', 'products', "products/{$this->product->id}", 'orders/AB-1001/status'] as $path) {
+            $this->getJson("/api/partner/v1/{$path}", $this->headers())->assertForbidden()->assertJsonMissingPath('data');
+        }
+        $this->postJson('/api/partner/v1/orders/create', $this->orderBody(), $this->headers())->assertForbidden();
+        $this->postJson('/api/partner/v1/webhook/test', [], $this->headers())->assertForbidden();
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertNull($this->store->fresh()->last_sync_at);
+        // A wrong secret does not reveal that the account is blocked.
+        $this->getJson('/api/partner/v1/products', ['X-RB-API-SECRET' => 'nope'] + $this->headers())->assertUnauthorized();
+
+        $this->owner->update(['banned' => 0]);
+        $this->postJson('/api/partner/v1/orders/create', $this->orderBody(), $this->headers())->assertCreated();
+    }
+
     public function test_catalog_lists_only_published_products_and_hides_vendor_price(): void
     {
         $res = $this->getJson('/api/partner/v1/products', $this->headers())->assertOk();

@@ -66,6 +66,14 @@ class PartnerApiAuth
             ], 401);
         }
 
+        // A blocked owner can not sign in, so their website can not read prices or send orders either.
+        if ((int) $store->user->banned === 1) {
+            return response()->json([
+                'status' => 'failed',
+                'message' => 'The ResellerBrain account of this store is not active. Please contact ResellerBrain.',
+            ], 403);
+        }
+
         // Attach store and user to request
         $request->attributes->set('partner_store', $store);
         $request->attributes->set('partner_user', $store->user);
