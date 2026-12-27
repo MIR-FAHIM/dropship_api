@@ -341,6 +341,8 @@ Route::post('/me/campaign-products/{id}/answer', [\App\Http\Controllers\MyCampai
 Route::prefix('support-tickets')->group(function () {
     Route::post('/add', [SupportTicketController::class, 'addSupportTicket']);
     Route::get('/all', [SupportTicketController::class, 'getAllSupportTicket'])->middleware('admin');
+    // People with a wrong password who have not signed in since (Support → Login Help)
+    Route::get('/login-help', [\App\Http\Controllers\LoginHelpController::class, 'index'])->middleware('admin:accounts');
     Route::get('/user/{userId}', [SupportTicketController::class, 'getUserSupportTicket']);
     Route::get('/admin/user/{userId}', [SupportTicketController::class, 'adminUserTickets'])->whereNumber('userId')->middleware('admin');
     Route::put('/edit/{id}', [SupportTicketController::class, 'editTicket']);
