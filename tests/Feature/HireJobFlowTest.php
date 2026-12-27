@@ -9,6 +9,7 @@ use App\Models\MarketerService;
 use App\Models\Notification;
 use App\Models\PartnerProductRequirement;
 use App\Models\Product;
+use App\Models\ResellerTransaction;
 use App\Models\User;
 use App\Models\Vendor;
 use App\Service\ApiTokenService;
@@ -161,6 +162,9 @@ class HireJobFlowTest extends TestCase
         }
         $this->postJson("{$url}/accept", [], $this->h($this->shihab))->assertUnprocessable();
         $this->assertTrue($this->told($this->admin, 'Expert accepted the job'));
+        // The money is locked first (HireMoneyTest has the details).
+        ResellerTransaction::create(['reseller_id' => $this->dropshipper->id, 'amount' => 9600, 'trx_type' => 'credit', 'type' => 'wallet_topup', 'status' => 'completed', 'source' => 'wallet']);
+        $this->postJson("/api/dropshipper/freelance/hires/{$id}/money", ['total' => 9600], $this->h($this->dropshipper))->assertOk();
         $status('active')->assertOk();
         $this->assertSame('active', $this->jobs($this->shihab)['hires']['data'][0]['status']);
 
@@ -168,7 +172,8 @@ class HireJobFlowTest extends TestCase
         FreelanceHire::whereKey($id)->update(['accepted_at' => now()->subDays(9)]);
         $this->assertSame(1, $this->getJson('/api/admin/freelance/hires?status=quiet', $this->h($this->admin))->json('data.counts.quiet'));
 
-        $this->postJson("/api/dropshipper/freelance/hires/{$id}/cancel", ['reason' => 'Nabila Fashion House is closing'], $this->h($this->dropshipper))->assertOk();
+        $this->postJson("/api/dropshipper/freelance/hires/{$id}/cancel", ['reason' => 'Nabila Fashion House is closing'], $this->h($this->dropshipper))->assertOk()->assertJsonPath('data.status', 'active');
+        $this->postJson("/api/admin/freelance/hires/{$id}/cancel", ['reason' => 'Nabila Fashion House is closing'], $this->h($this->admin))->assertOk();
         $this->assertFalse(Notification::where('send_to', $this->shihab->id)->where('subtitle', 'like', '%Nabila%')->exists());
         $this->assertTrue($this->told($this->shihab, 'Job cancelled'));
         $this->assertArrayNotHasKey('page_link', $this->getJson($url, $this->h($this->shihab))->json('data.details'));

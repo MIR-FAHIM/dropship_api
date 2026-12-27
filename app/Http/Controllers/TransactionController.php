@@ -373,6 +373,7 @@ class TransactionController extends Controller
                     'total_debit' => $totalDebit,
                     'net_balance' => $totalCredit - $totalDebit,
                     'pending_reserved' => $pendingReserved,
+                    'hire_locked' => 0,
                     'available_balance' => ($totalCredit - $totalDebit) - $pendingReserved,
                 ];
             }
@@ -384,6 +385,7 @@ class TransactionController extends Controller
                 'credit' => $balances['total_credit'],
                 'balance' => $balances['net_balance'],
                 'pending_reserved' => $balances['pending_reserved'] ?? 0,
+                'hire_locked' => $balances['hire_locked'] ?? 0,
                 'available_balance' => $balances['available_balance'] ?? $balances['net_balance'],
                 'items' => $items,
             ]);
@@ -431,6 +433,8 @@ class TransactionController extends Controller
             'profit_clawback' => 'Order profit reversal',
             'return_charge' => 'Return charge',
             'return_charge_undo' => 'Return charge given back',
+            'hire_ads' => 'Ad job: ad cost',
+            'hire_fee' => 'Ad job: service charge',
         ];
 
         $ledgerQuery = ResellerTransaction::with(['order:id,order_number,customer_name'])
@@ -529,6 +533,7 @@ class TransactionController extends Controller
                 'completed_debits' => $balance['total_debit'],
                 'net_wallet_balance' => $balance['net_balance'],
                 'pending_withdrawal_reserved' => $balance['pending_reserved'],
+                'hire_locked' => $balance['hire_locked'],
                 'available_balance' => $balance['available_balance'],
                 'pending_credits_not_yet_in_balance' => round((float) $pendingCredits, 2),
                 'transaction_count' => ResellerTransaction::where('reseller_id', $userId)->count(),

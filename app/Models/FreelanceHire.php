@@ -34,15 +34,21 @@ class FreelanceHire extends Model
     public const ASSIGN_DECLINED = 'declined';
     public const WITH_EXPERT = [self::ASSIGN_OFFERED, self::ASSIGN_ACCEPTED];
 
+    /** Money of an ad job, see App\Service\HireMoney. null: nothing locked. */
+    public const MONEY_LOCKED = 'locked';
+    public const MONEY_SETTLED = 'settled';
+
     protected $fillable = [
         'dropshipper_id', 'freelancer_id', 'service_id', 'mode', 'skill', 'title', 'brief', 'budget_note', 'preferred_time', 'status',
         'decline_reason', 'cancel_reason', 'cancelled_by', 'accepted_at', 'completed_at', 'cancelled_at',
         'last_update_at', 'rating', 'review', 'reviewed_at', 'quote',
         'details', 'assign_status', 'assign_note', 'requested_expert_id', 'offer',
+        'money_status', 'locked_ads', 'locked_fee', 'charged_ads', 'charged_fee', 'money', 'settled_at', 'stop_requested_at', 'stop_reason',
     ];
 
     /** Base rates, our markup, page links and who has the job: only hireDetail() and the lists decide who sees what of it. */
-    protected $hidden = ['quote', 'offer', 'details', 'assign_status', 'assign_note', 'requested_expert_id'];
+    protected $hidden = ['quote', 'offer', 'details', 'assign_status', 'assign_note', 'requested_expert_id',
+        'money_status', 'locked_ads', 'locked_fee', 'charged_ads', 'charged_fee', 'money', 'settled_at', 'stop_requested_at', 'stop_reason'];
 
     protected $casts = [
         'accepted_at' => 'datetime',
@@ -54,6 +60,13 @@ class FreelanceHire extends Model
         'quote' => 'array',
         'offer' => 'array',
         'details' => 'array',
+        'money' => 'array',
+        'locked_ads' => 'float',
+        'locked_fee' => 'float',
+        'charged_ads' => 'float',
+        'charged_fee' => 'float',
+        'settled_at' => 'datetime',
+        'stop_requested_at' => 'datetime',
     ];
 
     protected $appends = ['is_quiet'];
@@ -76,6 +89,20 @@ class FreelanceHire extends Model
     public function isViaAdmin(): bool
     {
         return $this->mode === self::MODE_ADMIN;
+    }
+
+    public function lockedTotal(): float
+    {
+        return round($this->locked_ads + $this->locked_fee, 2);
+    }
+
+    /** Rows with money that is locked in a dropshipper's wallet. Empty until the migration has run, so wallets keep working during a deploy. */
+    public static function lockedMoney(): \Illuminate\Database\Eloquent\Builder
+    {
+        static $ready = false;
+        $ready = $ready || \Illuminate\Support\Facades\Schema::hasColumn('freelance_hires', 'money_status');
+
+        return $ready ? self::where('money_status', self::MONEY_LOCKED) : self::whereRaw('1 = 0');
     }
 
     /** The expert has this job from the admin now (offered or accepted). */

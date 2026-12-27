@@ -222,7 +222,8 @@ class HireAssignmentController extends FreelanceController
                 $hire->update($new + ['details' => $details]);
                 $this->log($hire, $this->adminId($request), 'edited', $changes);
             });
-            $this->notify($hire->dropshipper_id, $this->adminId($request), 'Your request was updated', "ResellerBrain corrected \"{$hire->title}\". Please have a look.");
+            $this->notify($hire->dropshipper_id, $this->adminId($request), 'Your request was updated', "ResellerBrain corrected \"{$hire->title}\". "
+                . ($this->money()->waitsForDropshipper($hire->fresh()) ? 'The total is waiting for your yes.' : 'Please have a look.'));
             $this->notifyExpert($hire, $this->adminId($request), 'Job details changed', "The details of \"{$hire->title}\" changed. Please have a look.");
         }
 

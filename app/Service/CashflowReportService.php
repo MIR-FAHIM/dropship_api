@@ -3,6 +3,7 @@
 namespace App\Service;
 
 use App\Models\CarrybeeInvoiceLine;
+use App\Models\FreelanceHirePayment;
 use App\Models\MarketerCommission;
 use App\Models\Order;
 use App\Models\OrderSettlement;
@@ -35,6 +36,7 @@ use Illuminate\Support\Facades\DB;
  *  - Dropshipper payouts: withdraw requests, payout invoices, direct profit payments, admin wallet payouts
  *    (all of them are withdraw_requests with status "transferred").
  *  - Marketer commission payouts.
+ *  - Ad jobs (Hire Experts): what marketers get for ad cost and work; money a marketer gives back comes in.
  *
  * Not cash: wallet credits (profit, refunds, adjustments) only move money between "admin" and
  * "dropshipper wallet" inside the same account, so they show up in the position, not the cash book.
@@ -60,6 +62,7 @@ class CashflowReportService
         'dropshipper_profit_payout' => ['out', 'Profit paid directly', 'Order profit sent straight to the dropshipper (payout invoice or direct payment)'],
         'dropshipper_admin_payout' => ['out', 'Wallet payouts by admin', 'Wallet balance paid out by the admin by hand'],
         'marketer_payout' => ['out', 'Marketer commission paid', 'Partner/marketer commission payouts'],
+        'hire_payment' => ['out', 'Marketers paid for ad jobs', 'Ad cost and service charge given to marketers for Hire Experts jobs, minus what they gave back'],
     ];
 
     public function __construct(
@@ -225,6 +228,8 @@ class CashflowReportService
                 } elseif ($category === 'carrybee_payout') {
                     // A CarryBee invoice of only return charges: CarryBee takes money from the platform.
                     $direction = 'out';
+                } elseif ($category === 'hire_payment') {
+                    $direction = 'in'; // the marketer gave money back
                 } else {
                     return; // other kinds are never negative; skip bad data instead of guessing
                 }
@@ -330,11 +335,13 @@ class CashflowReportService
         // 6. Marketer payouts.
         $marketerPayouts = SettlementInvoice::where('type', SettlementInvoice::TYPE_MARKETER_COMMISSION)
             ->where('status', SettlementInvoice::STATUS_PAID)->get();
+        // Marketers of ad jobs.
+        $hirePayments = FreelanceHirePayment::whereNull('voided_at')->get();
         // Return charges received from dropshippers.
         $returnCharges = ReturnChargeReceipt::where('status', ReturnChargeReceipt::STATUS_RECEIVED)->where('payment_method', '!=', 'wallet')->get();
 
         $userIds = $deposits->pluck('user_id')->merge($topups->pluck('user_id'))->merge($withdraws->pluck('user_id'))
-            ->merge($marketerPayouts->pluck('marketer_id'))->merge($returnCharges->pluck('dropshipper_id'))->filter()->unique();
+            ->merge($marketerPayouts->pluck('marketer_id'))->merge($hirePayments->pluck('marketer_id'))->merge($returnCharges->pluck('dropshipper_id'))->filter()->unique();
         $users = User::whereIn('id', $userIds)->pluck('name', 'id')->all();
         $userName = fn ($id) => $users[$id] ?? ('User #' . $id);
 
@@ -395,6 +402,17 @@ class CashflowReportService
             ]);
         }
 
+        foreach ($hirePayments as $p) {
+            $push('hire_payment', $p->paid_at ?: $p->created_at, $p->signed(), [
+                'party' => $userName($p->marketer_id),
+                'party_type' => 'marketer',
+                'party_id' => $p->marketer_id,
+                'reference' => $p->trx_id,
+                'method' => $p->method,
+                'detail' => "Ad job #{$p->hire_id}" . ($p->direction === FreelanceHirePayment::BACK ? ' · given back by the marketer' : ''),
+            ]);
+        }
+
         // 7. Vendor payouts for parcels sent from the platform account.
         $vendorPayouts = OrderSettlement::with('order:id,order_number')
             ->where('settlement_type', OrderSettlement::TYPE_SUPPLIER_PRODUCT_PRICE)
@@ -440,6 +458,7 @@ class CashflowReportService
             ->when($refundedOrders, fn ($q) => $q->whereNotIn('order_id', $refundedOrders))
             ->sum('amount');
 
+        $hires = app(HireMoney::class)->position();
         $marketersOwed = (float) MarketerCommission::where('status', MarketerCommission::STATUS_EARNED)->sum('amount');
 
         $owes = $board['owes'] ?? [];
@@ -456,6 +475,8 @@ class CashflowReportService
                 'hint' => 'Product price (and credits) the admin will give vendors.', 'parties' => $owes['admin_owes_vendors'] ?? []],
             ['key' => 'marketers_due', 'label' => 'Marketer commission not paid', 'amount' => round($marketersOwed, 2),
                 'hint' => 'Commission earned by marketers that is not paid yet.'],
+            ['key' => 'hire_marketers_due', 'label' => 'Marketers of ad jobs to be paid', 'amount' => $hires['due'],
+                'hint' => 'Ad cost and service charge of finished ad jobs that marketers have not received yet.'],
         ];
         $othersTotal = array_sum(array_column($belongsToOthers, 'amount'));
         $platformOwn = $cash - $othersTotal;
@@ -467,6 +488,10 @@ class CashflowReportService
                 'hint' => 'Vendors with their own CarryBee account collected the COD money; the admin\'s share is still with them.', 'parties' => $owes['vendors_owe_admin'] ?? []],
             ['key' => 'dropshippers_will_give', 'label' => 'Dropshippers will give to admin', 'amount' => round($sum('dropshippers_owe_admin') + $walletNegative, 2),
                 'hint' => 'Return penalties dropshippers carry, plus wallets that went below zero.', 'parties' => $owes['dropshippers_owe_admin'] ?? []],
+            ['key' => 'hire_paid_ahead', 'label' => 'Paid to marketers ahead for running ad jobs', 'amount' => $hires['ahead'],
+                'hint' => 'Comes from the dropshippers\' locked balances when the jobs end.'],
+            ['key' => 'hire_marketers_will_give', 'label' => 'Marketers will give back (ad jobs)', 'amount' => $hires['back'],
+                'hint' => 'Marketers who received more than their finished ad jobs cost.'],
         ];
         $comingInTotal = array_sum(array_column($comingIn, 'amount'));
 

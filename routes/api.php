@@ -130,6 +130,8 @@ Route::prefix('dropshipper/freelance')->group(function () {
     Route::post('/hires', [\App\Http\Controllers\FreelanceController::class, 'requestHire'])->middleware('throttle:10,1');
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'myHire'])->whereNumber('id');
     Route::get('/products', [\App\Http\Controllers\HireAssignmentController::class, 'products']);
+    // Agree to the total: ad budget and service charge are locked in the wallet
+    Route::post('/hires/{id}/money', [\App\Http\Controllers\HireMoneyController::class, 'agree'])->whereNumber('id')->middleware('throttle:20,1');
     Route::post('/hires/{id}/price', [\App\Http\Controllers\HireAssignmentController::class, 'answerPrice'])->whereNumber('id');
     Route::post('/hires/{id}/complete', [\App\Http\Controllers\FreelanceController::class, 'complete'])->whereNumber('id');
     Route::post('/hires/{id}/review', [\App\Http\Controllers\FreelanceController::class, 'review'])->whereNumber('id');
@@ -171,6 +173,12 @@ Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'adminHires']);
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'adminHire'])->whereNumber('id');
     Route::patch('/hires/{id}/status', [\App\Http\Controllers\FreelanceController::class, 'adminSetStatus'])->whereNumber('id');
+    // Money of an ad job: check ad spend, pay the marketer
+    Route::middleware('admin:accounts')->group(function () {
+        Route::patch('/hires/{id}/spends/{spendId}', [\App\Http\Controllers\HireMoneyController::class, 'reviewSpend'])->whereNumber(['id', 'spendId']);
+        Route::post('/hires/{id}/payments', [\App\Http\Controllers\HireMoneyController::class, 'addPayment'])->whereNumber('id');
+        Route::delete('/hires/{id}/payments/{paymentId}', [\App\Http\Controllers\HireMoneyController::class, 'voidPayment'])->whereNumber(['id', 'paymentId']);
+    });
     // Give the job to an expert, correct the form
     Route::get('/hires/{id}/experts', [\App\Http\Controllers\HireAssignmentController::class, 'candidates'])->whereNumber('id');
     Route::post('/hires/{id}/assign', [\App\Http\Controllers\HireAssignmentController::class, 'assign'])->whereNumber('id');
@@ -258,6 +266,8 @@ Route::prefix('marketer')->name('marketer.panel.')->group(function () {
     Route::post('/freelance/hires/{id}/decline', [\App\Http\Controllers\FreelanceController::class, 'decline'])->whereNumber('id')->name('freelance.decline');
     Route::post('/freelance/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'freelancerCancel'])->whereNumber('id')->name('freelance.cancel');
     Route::post('/freelance/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'freelancerUpdate'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.updates');
+    Route::post('/freelance/hires/{id}/spends', [\App\Http\Controllers\HireMoneyController::class, 'addSpend'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.spends');
+    Route::delete('/freelance/hires/{id}/spends/{spendId}', [\App\Http\Controllers\HireMoneyController::class, 'deleteSpend'])->whereNumber(['id', 'spendId'])->name('freelance.spends.destroy');
     // F2: where the marketer wants to be paid
     Route::get('/payment-accounts', [\App\Http\Controllers\MarketerPaymentAccountController::class, 'index'])->name('payment-accounts');
     Route::post('/payment-accounts', [\App\Http\Controllers\MarketerPaymentAccountController::class, 'store'])->middleware('throttle:20,1')->name('payment-accounts.store');

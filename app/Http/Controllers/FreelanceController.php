@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\FreelanceHire as Hire;
+use App\Models\FreelanceHirePayment;
+use App\Models\FreelanceHireSpend;
 use App\Models\FreelanceHireUpdate;
 use App\Models\MarketerProfile;
 use App\Models\MarketerProof;
@@ -11,6 +13,7 @@ use App\Models\User;
 use App\Service\ExpertPricing;
 use App\Service\ExpertPublicText;
 use App\Service\HireForm;
+use App\Service\HireMoney;
 use App\Service\NotificationService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -159,6 +162,9 @@ class FreelanceController extends Controller
         }
         if ($hire->status !== Hire::STATUS_ACTIVE) {
             return $this->failed('Only an active job can be marked as completed.', 422);
+        }
+        if (HireMoney::billable($hire)) {
+            return $this->failed('ResellerBrain closes this job after checking the ad spend.', 422);
         }
         $hire->update(['status' => Hire::STATUS_COMPLETED, 'completed_at' => now()]);
         $this->notifyOtherSide($hire, $hire->dropshipper_id, 'Job completed', "\"{$hire->title}\" was marked as completed.");
@@ -366,6 +372,10 @@ class FreelanceController extends Controller
         $this->notifyAdmins($me->id, $yes ? 'Expert accepted the job' : 'Expert declined the job',
             ($me->business_name ?: $me->name) . ": \"{$hire->title}\"" . ($yes ? '' : " — {$reason}"));
 
+        if ($yes && $this->money()->waitsForDropshipper($hire)) {
+            $this->notify($hire->dropshipper_id, $me->id, 'Your expert is ready', "Please look at the total for \"{$hire->title}\" and agree, so the work can start.");
+        }
+
         return $this->ok($yes ? 'Job accepted' : 'Job declined', $yes ? $this->hireDetail($hire, 'freelancer') : null);
     }
 
@@ -464,6 +474,7 @@ class FreelanceController extends Controller
             'open' => $q->whereIn('status', Hire::OPEN_STATUSES),
             'quiet' => $this->whereQuiet($q, $quietBefore),
             'to_assign' => $this->whereToAssign($q),
+            'money' => $this->whereMoneyWork($q),
             'requested', 'contacted', 'active', 'completed', 'declined', 'cancelled' => $q->where('status', $status),
             default => null,
         };
@@ -475,7 +486,7 @@ class FreelanceController extends Controller
         }
         $rows = $q->with(['dropshipper:id,name,business_name,phone', 'freelancer:id,name,business_name,phone'])
             ->withCount('updates')->latest('id')->paginate(max(1, min(100, (int) $request->input('per_page', 20))));
-        $rows->getCollection()->each->makeVisible(['details', 'assign_status', 'assign_note']);
+        $rows->getCollection()->each->makeVisible(['details', 'assign_status', 'assign_note', 'money_status', 'stop_requested_at']);
 
         $all = Hire::selectRaw('status, COUNT(*) AS n')->groupBy('status')->pluck('n', 'status');
         $counts = [
@@ -483,6 +494,7 @@ class FreelanceController extends Controller
             'open' => $this->openCount($all),
             'quiet' => $this->whereQuiet(Hire::query(), $quietBefore)->count(),
             'to_assign' => $this->whereToAssign(Hire::query())->count(),
+            'money' => $this->whereMoneyWork(Hire::query())->count(),
             'avg_rating' => round((float) Hire::whereNotNull('rating')->avg('rating'), 2),
         ];
         foreach (['requested', 'contacted', 'active', 'completed', 'declined', 'cancelled'] as $s) {
@@ -531,17 +543,31 @@ class FreelanceController extends Controller
         if (in_array($status, [Hire::STATUS_ACTIVE, Hire::STATUS_COMPLETED], true) && in_array($hire->assign_status, [Hire::ASSIGN_PRICE, Hire::ASSIGN_OFFERED], true)) {
             return $this->failed($hire->assign_status === Hire::ASSIGN_PRICE ? 'The dropshipper has not agreed to the new price yet.' : 'The expert has not accepted the job yet.', 422);
         }
+        if ($hire->money_status === Hire::MONEY_SETTLED) {
+            return $this->failed('The money of this job is settled, so its status stays.', 422);
+        }
+        if (HireMoney::billable($hire) && (($status === Hire::STATUS_ACTIVE && !$this->money()->agreed($hire)) || ($status === Hire::STATUS_COMPLETED && !$this->money()->canSpend($hire)))) {
+            return $this->failed($hire->assign_status === Hire::ASSIGN_ACCEPTED ? 'The dropshipper has not agreed to the total yet.' : 'Give the job to an expert first.', 422);
+        }
+        $closes = in_array($status, [Hire::STATUS_COMPLETED, Hire::STATUS_DECLINED], true);
+        if ($closes && $hire->money_status && !$this->isAccountsAdmin($request)) {
+            return $this->failed('Only an accounts admin can close a job with money.', 403);
+        }
         $wasOpen = in_array($hire->status, Hire::OPEN_STATUSES, true);
         if (!$wasOpen && in_array($status, Hire::OPEN_STATUSES, true) && $this->openRequestExists($hire->dropshipper_id, $hire->askedExpertId(), $hire->service_id)) {
             return $this->failed('The dropshipper has a newer open request for this service. Use that one.', 422);
         }
         $note = trim((string) ($data['note'] ?? '')) ?: null;
-        $hire->update([
-            'status' => $status,
-            'accepted_at' => in_array($status, [Hire::STATUS_ACTIVE, Hire::STATUS_COMPLETED], true) ? ($hire->accepted_at ?? now()) : null,
-            'completed_at' => $status === Hire::STATUS_COMPLETED ? now() : null,
-            'decline_reason' => $status === Hire::STATUS_DECLINED ? $note : null,
-        ]);
+        try {
+            [$hire, $settled] = $this->closeOrUpdate($hire, $closes ? $status === Hire::STATUS_COMPLETED : null, $this->adminId($request), [
+                'status' => $status,
+                'accepted_at' => in_array($status, [Hire::STATUS_ACTIVE, Hire::STATUS_COMPLETED], true) || $hire->money_status ? ($hire->accepted_at ?? now()) : null,
+                'completed_at' => $status === Hire::STATUS_COMPLETED ? now() : null,
+                'decline_reason' => $status === Hire::STATUS_DECLINED ? $note : null,
+            ]);
+        } catch (ValidationException $e) {
+            return $this->refused($e);
+        }
         [$title, $text] = match ($status) {
             Hire::STATUS_CONTACTED => ['We are working on your request', "ResellerBrain is arranging the expert for \"{$hire->title}\"."],
             Hire::STATUS_ACTIVE => ['Expert hired', "The work for \"{$hire->title}\" has started."],
@@ -550,7 +576,7 @@ class FreelanceController extends Controller
             default => [null, null],
         };
         if ($title) {
-            $this->notify($hire->dropshipper_id, $this->adminId($request), $title, $text);
+            $this->notify($hire->dropshipper_id, $this->adminId($request), $title, $text . $this->settledText($settled));
         }
         $this->notifyExpert($hire, $this->adminId($request), 'Job status changed', match ($status) {
             Hire::STATUS_ACTIVE => "You can start \"{$hire->title}\" now.",
@@ -588,14 +614,32 @@ class FreelanceController extends Controller
         if ($hire->status === Hire::STATUS_ACTIVE && $reason === '') {
             return $this->failed('Tell the other side why you are cancelling.', 422, ['reason' => ['A reason is required.']]);
         }
-        $hire->update([
-            'status' => Hire::STATUS_CANCELLED, 'cancelled_at' => now(), 'cancelled_by' => $by,
-            'cancel_reason' => $reason !== '' ? mb_substr($reason, 0, 1000) : null,
-        ]);
-        $text = "\"{$hire->title}\" was cancelled" . ($reason !== '' ? ": {$reason}" : '.');
         $actor = $by === 'admin' ? $this->adminId($request) : $request->user()->id;
+        if ($by === 'dropshipper' && $this->moneyInUse($hire)) {
+            return $this->askToStop($hire, $actor, $reason);
+        }
+        if ($by === 'admin' && $hire->money_status && !$this->isAccountsAdmin($request)) {
+            return $this->failed('Only an accounts admin can close a job with money.', 403);
+        }
+        if ($by === 'admin' && $hire->stop_requested_at) { // the dropshipper asked for it
+            $by = 'dropshipper';
+            $reason = $reason !== '' ? $reason : (string) $hire->stop_reason;
+            $byAdmin = true;
+        }
+        try {
+            [$hire, $settled] = $this->closeOrUpdate($hire, false, $actor, [
+                'status' => Hire::STATUS_CANCELLED, 'cancelled_at' => now(), 'cancelled_by' => $by,
+                'cancel_reason' => $reason !== '' ? mb_substr($reason, 0, 1000) : null,
+            ]);
+        } catch (ValidationException $e) {
+            return $this->refused($e);
+        }
+        if (!empty($byAdmin)) {
+            $by = 'admin';
+        }
+        $text = "\"{$hire->title}\" was cancelled" . ($reason !== '' ? ": {$reason}" : '.');
         if ($by !== 'dropshipper') {
-            $this->notify($hire->dropshipper_id, $actor, 'Job cancelled', $text);
+            $this->notify($hire->dropshipper_id, $actor, 'Job cancelled', $text . $this->settledText($settled));
         }
         if ($by === 'dropshipper' || ($by === 'admin' && !$hire->isViaAdmin())) {
             $this->notifyOtherSide($hire, $actor, 'Job cancelled', $text);
@@ -603,6 +647,65 @@ class FreelanceController extends Controller
         $this->notifyExpert($hire, $actor, 'Job cancelled', "\"{$hire->title}\" was cancelled."); // the reason may name the dropshipper
 
         return $this->ok('Cancelled', $this->hireDetail($hire->fresh(), $by));
+    }
+
+    /** Saves the change; when the job closes ($completed true or false) the locked money is settled in the same step. */
+    protected function closeOrUpdate(Hire $hire, ?bool $completed, ?int $by, array $change): array
+    {
+        return DB::transaction(function () use ($hire, $completed, $by, $change) {
+            $fresh = Hire::lockForUpdate()->findOrFail($hire->id);
+            if ($fresh->status !== $hire->status || $fresh->money_status !== $hire->money_status || $fresh->assign_status !== $hire->assign_status) {
+                throw ValidationException::withMessages(['status' => ['This job has just changed. Look at it again.']]);
+            }
+            $settled = $completed === null ? null : $this->money()->settle($fresh, $completed, $by);
+            $fresh->update($change);
+
+            return [$fresh, $settled];
+        });
+    }
+
+    /** Ads may be running or paid already: the admin first checks the last ad spend, then stops the job. */
+    protected function moneyInUse(Hire $hire): bool
+    {
+        return $hire->money_status === Hire::MONEY_LOCKED && ($hire->status === Hire::STATUS_ACTIVE
+            || FreelanceHireSpend::where('hire_id', $hire->id)->where('status', '!=', FreelanceHireSpend::REJECTED)->exists()
+            || FreelanceHirePayment::where('hire_id', $hire->id)->whereNull('voided_at')->exists());
+    }
+
+    protected function askToStop(Hire $hire, int $userId, string $reason): JsonResponse
+    {
+        if ($hire->stop_requested_at) {
+            return $this->failed('You already asked to stop this job. ResellerBrain is checking the ad spend.', 422);
+        }
+        $hire->update(['stop_requested_at' => now(), 'stop_reason' => $reason !== '' ? mb_substr($reason, 0, 1000) : null]);
+        $this->log($hire, $userId, 'stop_requested', ['reason' => $reason]);
+        $this->notifyAdmins($userId, 'Dropshipper wants to stop a job', "\"{$hire->title}\"" . ($reason !== '' ? ": {$reason}" : '') . ' — check the last ad spend, then stop the job.');
+        $this->notifyExpert($hire, $userId, 'Stop the ads', "Stop the ads of \"{$hire->title}\" now and add your last ad spend.");
+
+        return $this->ok('ResellerBrain will check the ad spend and stop the job', $this->hireDetail($hire->fresh(), 'dropshipper'));
+    }
+
+    protected function settledText(?array $settled): string
+    {
+        return $settled ? ' ৳' . number_format($settled['charged'], 2) . ' was deducted from your wallet and ৳' . number_format($settled['unlocked'], 2) . ' was unlocked.' : '';
+    }
+
+    protected function money(): HireMoney
+    {
+        return app(HireMoney::class);
+    }
+
+    protected function isAccountsAdmin(Request $request): bool
+    {
+        $u = $request->attributes->get('api_user') ?? $request->user();
+
+        return (bool) array_intersect([strtolower((string) $u?->user_type), strtolower((string) $u?->role)], ['admin', 'superadmin']);
+    }
+
+    /** A money rule said no: its text is the message. */
+    protected function refused(ValidationException $e): JsonResponse
+    {
+        return $this->failed(collect($e->errors())->flatten()->first(), 422, $e->errors());
     }
 
     protected function postUpdate(Request $request, ?Hire $hire, string $role): JsonResponse
@@ -681,7 +784,7 @@ class FreelanceController extends Controller
         if ($viewer === 'dropshipper') {
             // A request sent to the admin never says who the expert is.
             $page->setCollection($page->getCollection()->map(fn (Hire $h) => $h->isViaAdmin()
-                ? $h->unsetRelation('freelancer')->makeHidden('freelancer_id')->setAttribute('needs_answer', $this->needsPriceAnswer($h)) : $h));
+                ? $h->unsetRelation('freelancer')->makeHidden('freelancer_id')->setAttribute('needs_answer', $this->needsPriceAnswer($h) || $this->money()->waitsForDropshipper($h)) : $h));
         } else {
             // An expert never sees who the dropshipper of an admin's job is.
             $page->setCollection($page->getCollection()->map(fn (Hire $h) => $h->isViaAdmin() ? $h->only(['id', 'mode', 'skill', 'title', 'accepted_at', 'last_update_at', 'created_at', 'is_quiet', 'updates_count', 'rating'])
@@ -735,6 +838,7 @@ class FreelanceController extends Controller
             'product' => HireForm::product($hire->details, $viewer === 'admin'),
             'estimate' => ExpertPricing::estimate(ExpertPricing::forDropshipper($hire->quote), HireForm::totalUsd($hire->details)),
             'price_offer' => $viewer === 'dropshipper' && $this->needsPriceAnswer($hire) ? $this->priceOffer($hire) : null,
+            'money' => match ($viewer) { 'dropshipper' => $this->money()->forDropshipper($hire), 'admin' => $this->money()->forAdmin($hire), default => null },
             'updates' => $this->thread($hire, $viewer === 'dropshipper' ? FreelanceHireUpdate::THREAD_DROPSHIPPER : null),
         ] + ($viewer === 'admin' && $hire->isViaAdmin() ? $this->assignment($hire) : []);
     }
@@ -754,6 +858,7 @@ class FreelanceController extends Controller
             'quote' => $price,
             'estimate' => ExpertPricing::estimate($price, HireForm::totalUsd($hire->details)),
             'dropshipper' => null, 'freelancer' => null, 'service' => null, 'contact_unlocked' => false,
+            'money' => $this->money()->forExpert($hire),
             'updates' => $this->thread($hire, FreelanceHireUpdate::THREAD_EXPERT)
                 // Messages of an expert who had this job before are not for the next one.
                 ->filter(fn ($u) => $u['author_role'] === 'admin' ? $u['created_at'] >= $this->jobSince($hire) : $u['user_id'] === $hire->freelancer_id)
@@ -785,6 +890,13 @@ class FreelanceController extends Controller
                 'id' => $u->id, 'author_role' => $u->author_role, 'body' => $u->body, 'link' => $u->link, 'created_at' => $u->created_at,
                 'author' => $u->author?->business_name ?: $u->author?->name,
             ] + ($thread === FreelanceHireUpdate::THREAD_DROPSHIPPER ? [] : ['thread' => $u->thread, 'user_id' => (int) $u->user_id]));
+    }
+
+    /** Ad spend to check, or a dropshipper who wants to stop. */
+    protected function whereMoneyWork(Builder $q): Builder
+    {
+        return $q->where('money_status', Hire::MONEY_LOCKED)->where(fn ($w) => $w->whereNotNull('stop_requested_at')
+            ->orWhereExists(fn ($s) => $s->selectRaw('1')->from('freelance_hire_spends')->whereColumn('freelance_hire_spends.hire_id', 'freelance_hires.id')->where('freelance_hire_spends.status', FreelanceHireSpend::PENDING)));
     }
 
     protected function needsPriceAnswer(Hire $hire): bool

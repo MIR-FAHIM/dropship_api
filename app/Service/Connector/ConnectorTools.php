@@ -348,6 +348,7 @@ class ConnectorTools
             'balance' => $balances['net_balance'],
             'can_withdraw_now' => $balances['available_balance'],
             'waiting_in_withdraw_requests' => $balances['pending_reserved'],
+            'locked_for_ad_jobs' => $balances['hire_locked'],
             'latest_transactions' => $rows->map(fn (ResellerTransaction $t) => [
                 'date' => $this->time($t->created_at),
                 'direction' => $t->trx_type === 'credit' ? 'money in' : 'money out',

@@ -673,16 +673,27 @@ class OrderAccountingService
             ->whereIn('status', ['pending', 'approved'])
             ->sum('amount');
 
+        // Locked for running ad jobs (Hire Experts): still in the wallet, but promised.
+        $hireLocked = $this->hireLocked($userId);
+
         $netBalance = $credit - $debit;
-        $availableBalance = max(0.00, round($netBalance - $pendingReserved, 2));
+        $availableBalance = max(0.00, round($netBalance - $pendingReserved - $hireLocked, 2));
 
         return [
             'total_credit' => round($credit, 2),
             'total_debit' => round($debit, 2),
             'net_balance' => round($netBalance, 2),
             'pending_reserved' => round($pendingReserved, 2),
+            'hire_locked' => $hireLocked,
             'available_balance' => $availableBalance,
         ];
+    }
+
+    private function hireLocked(int $userId): float
+    {
+        $row = \App\Models\FreelanceHire::lockedMoney()->where('dropshipper_id', $userId)->get();
+
+        return round((float) $row->sum(fn ($h) => $h->lockedTotal()), 2);
     }
 
     /**
@@ -697,7 +708,7 @@ class OrderAccountingService
 
             if ($amount > $balances['available_balance']) {
                 throw ValidationException::withMessages([
-                    'amount' => ["Insufficient available balance. You have ৳{$balances['available_balance']} available (৳{$balances['pending_reserved']} is currently pending in other requests)."],
+                    'amount' => ["Insufficient available balance. You have ৳{$balances['available_balance']} available (৳{$balances['pending_reserved']} is currently pending in other requests, ৳{$balances['hire_locked']} is locked for ad jobs)."],
                 ]);
             }
 
@@ -745,9 +756,10 @@ class OrderAccountingService
             // from wallet, clawback, another payout). Never send more than is there.
             User::lockForUpdate()->findOrFail($withdraw->user_id);
             $balances = $this->calculateUserBalances((int) $withdraw->user_id);
-            if ((float) $withdraw->amount > round($balances['net_balance'], 2) + 0.001) {
+            $free = round($balances['net_balance'] - $balances['hire_locked'], 2);
+            if ((float) $withdraw->amount > $free + 0.001) {
                 throw ValidationException::withMessages([
-                    'amount' => ["The dropshipper's balance is now ৳{$balances['net_balance']}, less than this ৳{$withdraw->amount} request. Reject it and ask for a new request."],
+                    'amount' => ["The dropshipper's balance is now ৳{$free}, less than this ৳{$withdraw->amount} request. Reject it and ask for a new request."],
                 ]);
             }
 
@@ -808,7 +820,7 @@ class OrderAccountingService
             $balances = $this->calculateUserBalances($userId);
             if ($amount > $balances['available_balance'] + 0.001) {
                 throw ValidationException::withMessages([
-                    'amount' => ["Only ৳{$balances['available_balance']} is available in this wallet (৳{$balances['pending_reserved']} is held by open withdraw requests)."],
+                    'amount' => ["Only ৳{$balances['available_balance']} is available in this wallet (৳{$balances['pending_reserved']} is held by open withdraw requests, ৳{$balances['hire_locked']} is locked for ad jobs)."],
                 ]);
             }
 

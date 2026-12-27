@@ -403,6 +403,12 @@ class UserController extends Controller
                 ->selectRaw('COALESCE(SUM(amount), 0)')
                 ->whereColumn('withdraw_requests.user_id', 'users.id')
                 ->whereIn('status', ['pending', 'approved']);
+            $hireLocked = \App\Models\FreelanceHire::lockedMoney()
+                ->selectRaw('COALESCE(SUM(locked_ads + locked_fee), 0)')
+                ->whereColumn('freelance_hires.dropshipper_id', 'users.id');
+            if (!\Illuminate\Support\Facades\Schema::hasColumn('freelance_hires', 'money_status')) {
+                $hireLocked = \App\Models\FreelanceHire::query()->selectRaw('0')->limit(1);
+            }
 
             // Activity: how many product pages the dropshipper opened (same source as
             // the Product Click Leaderboard) and when they last did.
@@ -418,6 +424,7 @@ class UserController extends Controller
                     'ledger_total_credit' => $ledgerSum('credit'),
                     'ledger_total_debit' => $ledgerSum('debit'),
                     'ledger_pending_reserved' => $pendingReserved,
+                    'ledger_hire_locked' => $hireLocked,
                     'product_clicks_count' => $clicks('COUNT(*)'),
                     'last_product_click_at' => $clicks('MAX(created_at)'),
                     // Lead management: is this dropshipper already a lead?
@@ -443,6 +450,7 @@ class UserController extends Controller
                 $credit = round((float) $user->ledger_total_credit, 2);
                 $debit = round((float) $user->ledger_total_debit, 2);
                 $reserved = round((float) $user->ledger_pending_reserved, 2);
+                $hireLocked = round((float) $user->ledger_hire_locked, 2);
                 $net = round($credit - $debit, 2);
 
                 $user->setAttribute('balance', [
@@ -450,11 +458,12 @@ class UserController extends Controller
                     'total_debit' => $debit,
                     'net_balance' => $net,
                     'pending_reserved' => $reserved,
-                    'available_balance' => max(0.00, round($net - $reserved, 2)),
+                    'hire_locked' => $hireLocked, // locked for running ad jobs
+                    'available_balance' => max(0.00, round($net - $reserved - $hireLocked, 2)),
                 ]);
                 $user->setAttribute('wallet_balance', $net);
 
-                return $user->makeHidden(['ledger_total_credit', 'ledger_total_debit', 'ledger_pending_reserved']);
+                return $user->makeHidden(['ledger_total_credit', 'ledger_total_debit', 'ledger_pending_reserved', 'ledger_hire_locked']);
             };
 
             if ($request->filled('id')) {
@@ -647,6 +656,7 @@ class UserController extends Controller
                     'credit' => round($credit, 2),
                     'debit' => round($debit, 2),
                     'balance' => round($credit - $debit, 2),
+                    'hire_locked' => app(\App\Service\OrderAccountingService::class)->calculateUserBalances((int) $user->id)['hire_locked'],
                 ],
                 'withdraws' => [
                     'open_count' => (clone $withdrawQuery)->whereIn('status', $openStatuses)->count(),

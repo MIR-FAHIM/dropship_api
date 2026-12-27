@@ -57,7 +57,7 @@ class UserLedgerBalanceTest extends TestCase
 
         $this->assertEquals([
             'total_credit' => 1000, 'total_debit' => 300, 'net_balance' => 700,
-            'pending_reserved' => 200, 'available_balance' => 500,
+            'pending_reserved' => 200, 'hire_locked' => 0, 'available_balance' => 500,
         ], $rows[$this->rahim->id]['balance']);
         $this->assertEquals(700, $rows[$this->rahim->id]['wallet_balance']);
 
