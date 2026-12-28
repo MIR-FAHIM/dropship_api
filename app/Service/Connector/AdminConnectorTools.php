@@ -527,7 +527,9 @@ class AdminConnectorTools
 
         return [
             'period' => ['from' => $this->time($r['from']), 'to' => $this->time($r['to'])],
-            'activities' => array_map(fn ($line) => ['what' => str_replace('_', ' ', $line['key']), 'times' => $line['events'], 'people' => $line['users']], $r['lines']),
+            'activities' => array_map(fn ($line) => ['what' => str_replace('_', ' ', $line['key']), 'times' => $line['events'], 'people' => $line['users'], 'points' => $line['points']], $r['lines']),
+            'total_points' => $r['points'],
+            'points_meaning' => 'Each activity gives points (an order 5, a product opened 1 ...), so days can be compared. Our own team gives none.',
         ];
     }
 

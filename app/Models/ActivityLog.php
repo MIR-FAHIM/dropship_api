@@ -21,8 +21,15 @@ class ActivityLog extends Model
     public const TAKE_CARE_LINK = 'take_care_link';
     public const TAKE_CARE_STEPS = ['opened', 'logged_in', 'form_started', 'submitted', 'already_submitted'];
 
+    /** A visitor without a login opened the website: once per browser per Dhaka day. subject = first page. */
+    public const SITE_VISIT = 'site_visit';
+    /** A marketer or supplier opened a page of their panel (dropshipper pages are in activity_events). */
+    public const PANEL_PAGE = 'panel_page';
+    /** A product went into a cart; cart_items forgets it once the order is placed. subject = product name. */
+    public const CART_ADD = 'cart_add';
+
     /** Actions the public /activity/track endpoint accepts. */
-    public const TRACKABLE = [self::CONTACT_CLICK, self::TAKE_CARE_LINK];
+    public const TRACKABLE = [self::CONTACT_CLICK, self::TAKE_CARE_LINK, self::SITE_VISIT, self::PANEL_PAGE];
     public const CONTACT_CHANNELS = ['whatsapp', 'call', 'email', 'contact_form', 'messenger'];
 
     public $timestamps = false;

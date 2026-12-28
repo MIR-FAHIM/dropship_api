@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
+use App\Service\ActivityPoints;
 use App\Service\ActivityReportService;
 use App\Service\ApiTokenService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\Rule;
 
 class ActivityReportController extends Controller
@@ -27,6 +29,38 @@ class ActivityReportController extends Controller
             'message' => 'Activity report',
             'data' => $this->service->report($data['period'] ?? 'day', $data['date'] ?? null),
         ]);
+    }
+
+    /** GET /reports/activity/points?from=YYYY-MM-DD&to=YYYY-MM-DD : total points of every day (default: last 30 days) */
+    public function points(Request $request)
+    {
+        $data = $request->validate([
+            'from' => ['nullable', 'date_format:Y-m-d'],
+            'to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:from'],
+        ]);
+        $to = $data['to'] ?? now(ActivityReportService::TZ)->toDateString();
+        $from = $data['from'] ?? \Illuminate\Support\Carbon::parse($to)->subDays(29)->toDateString();
+        $table = $this->service->pointsTable();
+        // About one query per activity: kept for a minute; other points = another key.
+        $key = 'activity_points:'.md5(json_encode([$from, $to, array_column($table, 'points', 'key')]));
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Activity points',
+            'data' => Cache::remember($key, 60, fn () => $this->service->pointsPerDay($from, $to)) + ['table' => $table],
+        ]);
+    }
+
+    /** PUT /reports/activity/points  {points: {orders_placed: 5, ...}} : every day is counted again with these */
+    public function savePoints(Request $request, ActivityPoints $points)
+    {
+        $data = $request->validate([
+            'points' => ['required', 'array:'.implode(',', array_keys(ActivityPoints::DEFAULTS))],
+            'points.*' => ['required', 'integer', 'min:0', 'max:'.ActivityPoints::MAX],
+        ]);
+        $admin = $request->attributes->get('api_user') ?? $request->user();
+
+        return response()->json(['status' => 'success', 'message' => 'Points saved', 'data' => $points->save($data['points'], $admin?->id)]);
     }
 
     /** GET /reports/activity/{key}/users?period=&date=&user_type= */
@@ -51,6 +85,8 @@ class ActivityReportController extends Controller
 
     /**
      * POST /activity/track  {action: contact_click, channel: whatsapp|call|email|contact_form|messenger, page?}
+     *                       {action: site_visit, visitor, page}   guest opened the website, once per day
+     *                       {action: panel_page, page}            marketer / supplier panel, login needed
      *                       {action: take_care_link, step: ActivityLog::TAKE_CARE_STEPS, visitor, guest?}
      * Public (guests can click "contact us" too); the user is taken from the
      * bearer token when one is sent. Answers 204 (422 for an unknown action) so a tracking problem
@@ -62,6 +98,17 @@ class ActivityReportController extends Controller
             $action = (string) $request->input('action');
             if ($action === ActivityLog::TAKE_CARE_LINK) {
                 return $this->trackTakeCareLink($request);
+            }
+            if ($action === ActivityLog::SITE_VISIT) {
+                return $this->trackSiteVisit($request);
+            }
+            if ($action === ActivityLog::PANEL_PAGE) {
+                $user = ApiTokenService::resolveUser($request->bearerToken());
+                if ($user && in_array($user->user_type, ['marketer', 'vendor'], true)) {
+                    ActivityLog::record($action, $user, $request, $this->pagePath($request));
+                }
+
+                return response()->noContent();
             }
             $channel = (string) $request->input('channel');
             if (!in_array($action, ActivityLog::TRACKABLE, true) || !in_array($channel, ActivityLog::CONTACT_CHANNELS, true)) {
@@ -76,6 +123,31 @@ class ActivityReportController extends Controller
         }
 
         return response()->noContent();
+    }
+
+    /** Someone without a login on the website: once per browser per Dhaka day, search engines left out. */
+    private function trackSiteVisit(Request $request)
+    {
+        $visitor = $request->input('visitor');
+        if (!is_string($visitor) || !preg_match('/^[A-Za-z0-9-]{8,40}$/', $visitor)) {
+            return response()->json(['status' => 'failed', 'message' => 'Unknown activity', 'errors' => null], 422);
+        }
+        $isBot = preg_match('/bot|crawl|spider|slurp|headless|lighthouse|preview|externalhit|monitor/i', (string) $request->userAgent());
+        $today = now(ActivityReportService::TZ);
+        if (!$isBot && !ApiTokenService::resolveUser($request->bearerToken())
+            && Cache::add('site_visit:'.$today->toDateString().":{$visitor}", 1, $today->copy()->endOfDay())) {
+            ActivityLog::record(ActivityLog::SITE_VISIT, null, $request, $this->pagePath($request), ['visitor' => $visitor]);
+        }
+
+        return response()->noContent();
+    }
+
+    /** "/marketer/clients/12?x=1" -> "/marketer/clients/:id" */
+    private function pagePath(Request $request): string
+    {
+        $path = parse_url((string) $request->input('page'), PHP_URL_PATH) ?: '/';
+
+        return mb_substr((string) preg_replace('#/\d+(?=/|$)#', '/:id', $path), 0, 100);
     }
 
     /** One step of a visit that came through the Take Care link (report: NursingService::linkFunnel). */

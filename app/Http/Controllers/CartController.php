@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityLog;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Product;
@@ -182,6 +183,7 @@ class CartController extends Controller
             $this->recalculateCart($cart->id);
 
             DB::commit();
+            ActivityLog::record(ActivityLog::CART_ADD, $request->attributes->get('api_user') ?? $request->user(), $request, $product->name);
 
             $cart = Cart::with(['items.product', 'items.shop'])->find($cart->id);
 
