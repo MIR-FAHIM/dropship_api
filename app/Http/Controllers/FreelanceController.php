@@ -895,8 +895,7 @@ class FreelanceController extends Controller
     /** Ad spend to check, or a dropshipper who wants to stop. */
     protected function whereMoneyWork(Builder $q): Builder
     {
-        return $q->where('money_status', Hire::MONEY_LOCKED)->where(fn ($w) => $w->whereNotNull('stop_requested_at')
-            ->orWhereExists(fn ($s) => $s->selectRaw('1')->from('freelance_hire_spends')->whereColumn('freelance_hire_spends.hire_id', 'freelance_hires.id')->where('freelance_hire_spends.status', FreelanceHireSpend::PENDING)));
+        return $q->moneyWork();
     }
 
     protected function needsPriceAnswer(Hire $hire): bool
@@ -995,8 +994,7 @@ class FreelanceController extends Controller
     /** Open requests that no expert has now. */
     protected function whereToAssign(Builder $q): Builder
     {
-        return $q->where('mode', Hire::MODE_ADMIN)->whereIn('status', Hire::OPEN_STATUSES)
-            ->where(fn ($w) => $w->whereNull('assign_status')->orWhereIn('assign_status', [Hire::ASSIGN_DECLINED, Hire::ASSIGN_PRICE_REFUSED]));
+        return $q->toAssign();
     }
 
     protected function openCount($byStatus): int

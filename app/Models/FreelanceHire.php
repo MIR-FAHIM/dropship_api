@@ -86,6 +86,20 @@ class FreelanceHire extends Model
         return $this->belongsTo(MarketerService::class, 'service_id');
     }
 
+    /** Requests the admin still has to give to an expert. */
+    public function scopeToAssign($q)
+    {
+        return $q->where('mode', self::MODE_ADMIN)->whereIn('status', self::OPEN_STATUSES)
+            ->where(fn ($w) => $w->whereNull('assign_status')->orWhereIn('assign_status', [self::ASSIGN_DECLINED, self::ASSIGN_PRICE_REFUSED]));
+    }
+
+    /** Ad jobs whose money waits for the admin: a stop request or ad spend to check. */
+    public function scopeMoneyWork($q)
+    {
+        return $q->where('money_status', self::MONEY_LOCKED)->where(fn ($w) => $w->whereNotNull('stop_requested_at')
+            ->orWhereExists(fn ($s) => $s->selectRaw('1')->from('freelance_hire_spends')->whereColumn('freelance_hire_spends.hire_id', 'freelance_hires.id')->where('freelance_hire_spends.status', FreelanceHireSpend::PENDING)));
+    }
+
     public function isViaAdmin(): bool
     {
         return $this->mode === self::MODE_ADMIN;

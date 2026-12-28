@@ -688,6 +688,8 @@ Route::get('/admin/dropshippers/{id}/activity', [\App\Http\Controllers\ActivityE
 Route::prefix('reports')->group(function () {
     Route::get('/dashboard', [ReportController::class, 'dashboard'])->middleware('admin');
     Route::get('/cashflow-dashboard', [ReportController::class, 'cashflowDashboard'])->middleware('admin:accounts');
+    // Admin dashboard: what waits for the team right now, most important first
+    Route::get('/today-tasks', \App\Http\Controllers\AdminTodoController::class)->middleware('admin');
     // Quick order "Continue to Checkout" clicks: tried vs reached checkout vs ordered
     Route::get('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'index'])->middleware('admin:orders');
     // Activity report: what users did today / this week / this month, and who did it
