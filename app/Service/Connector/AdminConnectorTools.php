@@ -11,6 +11,7 @@ use App\Models\OrderReturnPenalty;
 use App\Models\OrderStatus;
 use App\Models\PayoutFlag;
 use App\Models\Product;
+use App\Models\ProductCampaignDropshipper;
 use App\Models\ProductClicks;
 use App\Models\User;
 use App\Models\WalletTopup;
@@ -37,6 +38,8 @@ class AdminConnectorTools
     private const TIMEZONE = 'Asia/Dhaka';
     private const PAGE_SIZE = 20;
     private const LIST_LIMIT = 50;
+    /** What a dropshipper pressed on the recommended product => how it is called here. */
+    private const RECOMMENDATION_ANSWERS = ['run' => 'will_run_ads', 'help' => 'needs_help', 'running' => 'ad_is_running', 'no' => 'not_interested_or_stopped'];
 
     public function __construct(
         private OrderAccountingService $accounting,
@@ -136,6 +139,22 @@ class AdminConnectorTools
                     'group' => ['nullable', 'in:all,no_order_in_period,never_ordered'],
                     'dropshipper_id' => ['nullable', 'integer', 'min:1'],
                     'sort' => ['nullable', 'in:most_clicks,latest_click'],
+                ] + $dateRules + $pageRule,
+            ],
+            'list_product_recommendations' => [
+                'method' => 'listProductRecommendations',
+                'title' => 'List product recommendations',
+                'description' => 'Products our team recommended to dropshippers to run ads with (campaign products): how many, to whom, who opened or answered, and what they answered. The totals and by_product cover everybody in the chosen period; the list below them follows the response filter, latest answers first.',
+                'properties' => [
+                    'response' => ['type' => 'string', 'enum' => ['all', 'answered', 'no_answer', ...array_values(self::RECOMMENDATION_ANSWERS)], 'description' => 'Which rows to list. Default all.'],
+                    'dropshipper_id' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Only this dropshipper (id from list_dropshippers).'],
+                    'product_id' => ['type' => 'integer', 'minimum' => 1, 'description' => 'Only this product (id from list_products).'],
+                    'page' => $page,
+                ] + $dates('Counts the day the product was recommended. Default: all recommendations so far.'),
+                'rules' => [
+                    'response' => ['nullable', 'in:all,answered,no_answer,' . implode(',', self::RECOMMENDATION_ANSWERS)],
+                    'dropshipper_id' => ['nullable', 'integer', 'min:1'],
+                    'product_id' => ['nullable', 'integer', 'min:1'],
                 ] + $dateRules + $pageRule,
             ],
             'list_products' => [
@@ -462,6 +481,77 @@ class AdminConnectorTools
         $errors = str_starts_with($detail, 'Errors: ') ? json_decode(substr($detail, 8), true) : null;
 
         return PrivateText::clean($what . (is_array($errors) ? ': ' . implode(' ', Arr::flatten($errors)) : ''), 300);
+    }
+
+    private function listProductRecommendations(array $input): array
+    {
+        $table = (new ProductCampaignDropshipper())->getTable();
+        $all = ProductCampaignDropshipper::query()
+            ->when(isset($input['from']), fn ($q) => $q->where("{$table}.created_at", '>=', $this->day($input['from'])->utc()))
+            ->when(isset($input['to']), fn ($q) => $q->where("{$table}.created_at", '<=', $this->day($input['to'])->endOfDay()->utc()))
+            ->when(isset($input['dropshipper_id']), fn ($q) => $q->where("{$table}.user_id", $input['dropshipper_id']))
+            ->when(isset($input['product_id']), fn ($q) => $q->where("{$table}.product_id", $input['product_id']));
+
+        $sums = 'COUNT(*) as recommended, COUNT(DISTINCT user_id) as people, COUNT(DISTINCT product_id) as products, COALESCE(SUM(sent_count), 0) as messages, COUNT(seen_at) as seen, COUNT(answer) as answered';
+        foreach (array_keys(self::RECOMMENDATION_ANSWERS) as $answer) {
+            $sums .= ", COALESCE(SUM(CASE WHEN answer = '{$answer}' THEN 1 ELSE 0 END), 0) as answer_{$answer}";
+        }
+        $responses = fn ($row) => collect(self::RECOMMENDATION_ANSWERS)->mapWithKeys(fn ($name, $answer) => [$name => (int) $row->{"answer_{$answer}"}])->all()
+            + ['no_answer' => (int) $row->recommended - (int) $row->answered];
+        $total = (clone $all)->selectRaw($sums)->toBase()->first();
+        $products = (clone $all)->selectRaw("product_id, {$sums}")->groupBy('product_id')->orderByDesc('recommended')->orderByDesc('product_id')->limit(self::LIST_LIMIT)->toBase()->get();
+        $names = Product::whereIn('id', $products->pluck('product_id'))->pluck('name', 'id');
+
+        $response = $input['response'] ?? 'all';
+        match ($response) {
+            'all' => null,
+            'answered' => $all->whereNotNull('answer'),
+            'no_answer' => $all->whereNull('answer'),
+            default => $all->where('answer', array_search($response, self::RECOMMENDATION_ANSWERS, true)),
+        };
+        // Their own orders of that same product after it was recommended, without cancelled ones.
+        $orders = Order::query()->selectRaw('COUNT(DISTINCT orders.id)')->join('order_items', 'order_items.order_id', '=', 'orders.id')
+            ->whereColumn('orders.user_id', "{$table}.user_id")->whereColumn('order_items.product_id', "{$table}.product_id")
+            ->whereColumn('orders.created_at', '>=', "{$table}.created_at")->where('orders.status', '!=', Order::STATUS_CANCELLED);
+        $found = $all->with(['user:id,name', 'product:id,name'])->select("{$table}.*")->selectSub($orders, 'orders_after')
+            ->orderByRaw('CASE WHEN answered_at IS NULL THEN 1 ELSE 0 END')->orderByDesc('answered_at')->orderByDesc("{$table}.id")
+            ->paginate(self::PAGE_SIZE, ['*'], 'page', (int) ($input['page'] ?? 1));
+
+        return [
+            'period' => ['from' => $input['from'] ?? 'the beginning', 'to' => $input['to'] ?? 'now'],
+            'totals' => [
+                'recommendations' => (int) $total->recommended,
+                'dropshippers' => (int) $total->people,
+                'different_products' => (int) $total->products,
+                'app_messages_sent' => (int) $total->messages,
+                'seen_on_dashboard' => (int) $total->seen,
+                'answered' => (int) $total->answered,
+                'answered_percent' => $total->recommended ? round($total->answered * 100 / $total->recommended, 1) : 0,
+                'responses' => $responses($total),
+            ],
+            'meaning' => 'One recommendation is one product for one dropshipper; it shows on their dashboard at once, and the team can also send it as an app message, more than once. Only the last answer is kept. Recommendations the team removed are not counted.',
+            'by_product' => $products->map(fn ($p) => [
+                'id' => (int) $p->product_id,
+                'name' => $names[$p->product_id] ?? 'Deleted product',
+                'recommended_to' => (int) $p->recommended,
+                'seen' => (int) $p->seen,
+                'answered' => (int) $p->answered,
+                'responses' => $responses($p),
+            ])->all(),
+        ] + $this->pageOf($found) + [
+            'recommendations' => $found->getCollection()->map(fn (ProductCampaignDropshipper $r) => [
+                'dropshipper' => ['id' => $r->user_id, 'name' => $r->user?->name ?? 'Deleted account'],
+                'product' => ['id' => (int) $r->product_id, 'name' => $r->product?->name ?? 'Deleted product'],
+                'recommended_at' => $this->time($r->created_at),
+                'app_messages_sent' => $r->sent_count,
+                'last_message_at' => $this->time($r->last_sent_at),
+                'seen_at' => $this->time($r->seen_at),
+                'response' => self::RECOMMENDATION_ANSWERS[$r->answer] ?? 'no_answer',
+                'answered_at' => $this->time($r->answered_at),
+                'status_set_in_admin' => $r->status,
+                'orders_of_it_since_then' => (int) $r->orders_after,
+            ])->all(),
+        ];
     }
 
     private function listProducts(array $input): array

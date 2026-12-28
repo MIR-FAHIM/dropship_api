@@ -21,6 +21,7 @@ use App\Models\OrderItem;
 use App\Models\OrderReturnPenalty;
 use App\Models\OrderStatus;
 use App\Models\Product;
+use App\Models\ProductCampaignDropshipper;
 use App\Models\ProductClicks;
 use App\Models\SupportTicket;
 use App\Models\User;
@@ -269,7 +270,7 @@ class ClaudeAdminConnectorTest extends TestCase
         [$chat, $lead, $marketer] = $this->people();
         $key = $this->keys()['access_token'];
         $tools = $this->rpc($key, 'tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(18, $tools);
+        $this->assertCount(19, $tools);
         $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month'],
             'read_whatsapp_chat' => ['chat_id' => $chat->id], 'get_lead' => ['lead_id' => $lead->id], 'get_marketer' => ['marketer_id' => $marketer->id]];
         $writes = [];
@@ -442,6 +443,49 @@ class ClaudeAdminConnectorTest extends TestCase
         $this->assertCount(5, $this->tool($key, 'list_product_clickers', $november)['dropshippers'][0]['top_products']);
         $this->toolError($key, 'list_product_clickers', ['group' => 'nope']);
         $this->toolError($key, 'list_product_clickers', ['from' => '1 Nov']);
+    }
+
+    public function test_product_recommendations_and_what_dropshippers_answered(): void
+    {
+        $never = User::where('name', 'Never Three')->firstOrFail();
+        $cooker = Product::where('name', 'Rice Cooker')->firstOrFail();
+        $heater = $this->product('Room Heater', 5);
+        $add = function (Product $product, User $user, string $at, array $more = []) {
+            $row = ProductCampaignDropshipper::create($more + ['product_id' => $product->id, 'user_id' => $user->id, 'status' => 'invited', 'note' => 'STAFFNOTE']);
+            $row->forceFill(['created_at' => $at])->save();
+        };
+        $add($cooker, $this->seller, '2026-11-01 05:00:00', ['status' => 'running', 'sent_count' => 2, 'last_sent_at' => '2026-11-02 05:00:00', 'seen_at' => '2026-11-02 06:00:00', 'answer' => 'running', 'answered_at' => '2026-11-03 05:00:00']);
+        $add($cooker, $this->quiet, '2026-12-20 05:00:00', ['sent_count' => 1, 'seen_at' => '2026-12-20 06:00:00', 'answer' => 'help', 'answered_at' => '2026-12-21 05:00:00']);
+        $add($cooker, $never, '2026-12-20 05:00:00', ['seen_at' => '2026-12-20 06:00:00']);
+        $add($heater, $never, '2026-12-20 05:00:00', ['status' => 'stopped', 'answer' => 'no', 'answered_at' => '2026-12-20 07:00:00']);
+
+        $key = $this->keys()['access_token'];
+        $ask = fn (array $input = []) => $this->tool($key, 'list_product_recommendations', $input);
+        $all = $ask();
+
+        $this->assertSame([4, 3, 2, 3, 3, 3], array_values(array_slice($all['totals'], 0, 6)));
+        $this->assertEquals(75, $all['totals']['answered_percent']);
+        $this->assertSame(['will_run_ads' => 0, 'needs_help' => 1, 'ad_is_running' => 1, 'not_interested_or_stopped' => 1, 'no_answer' => 1], $all['totals']['responses']);
+        $this->assertSame([['Rice Cooker', 3, 2], ['Room Heater', 1, 1]], array_map(fn ($p) => [$p['name'], $p['recommended_to'], $p['answered']], $all['by_product']));
+        $this->assertSame(['needs_help', 'not_interested_or_stopped', 'ad_is_running', 'no_answer'], array_column($all['recommendations'], 'response'));
+        $this->assertStringNotContainsString('STAFFNOTE', json_encode($all));
+
+        $names = fn (array $input) => array_map(fn ($r) => $r['dropshipper']['name'], $ask($input)['recommendations']);
+        $this->assertSame(['Quiet Two', 'Never Three', 'Seller One'], $names(['response' => 'answered']));
+        $this->assertSame(['Never Three'], $names(['response' => 'no_answer']));
+        $this->assertSame(['Quiet Two'], $names(['response' => 'needs_help']));
+        $december = $ask(['from' => '2026-12-01', 'response' => 'needs_help']);
+        $this->assertSame([3, 1], [$december['totals']['recommendations'], $december['total_found']]); // totals do not follow the response filter
+        $this->assertSame(1, $ask(['product_id' => $heater->id])['totals']['recommendations']);
+        $this->assertSame(2, $ask(['dropshipper_id' => $never->id])['totals']['recommendations']);
+
+        $expected = DB::table('orders')->join('order_items', 'order_items.order_id', '=', 'orders.id')->where('orders.user_id', $this->seller->id)
+            ->where('order_items.product_id', $cooker->id)->where('orders.created_at', '>=', '2026-11-01 05:00:00')->where('orders.status', '!=', Order::STATUS_CANCELLED)->distinct()->count('orders.id');
+        $this->assertGreaterThan(0, $expected);
+        $this->assertSame($expected, $ask(['dropshipper_id' => $this->seller->id])['recommendations'][0]['orders_of_it_since_then']);
+
+        $this->toolError($key, 'list_product_recommendations', ['response' => 'maybe']);
+        $this->assertSame(0, $ask(['from' => '2026-12-22'])['totals']['recommendations']);
     }
 
     public function test_products_money_and_carrybee(): void
