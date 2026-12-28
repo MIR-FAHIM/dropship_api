@@ -28,7 +28,7 @@ class HireMoneyController extends FreelanceController
             return $this->refused($e);
         }
         $me = $request->user();
-        $this->notifyAdmins($me->id, 'Money locked for an ad job', ($me->business_name ?: $me->name) . " agreed to ৳{$hire->lockedTotal()} for \"{$hire->title}\".");
+        $this->notifyAdmins($me->id, 'Money locked for an ad job', ($me->business_name ?: $me->name) . " agreed to ৳{$hire->lockedTotal()} for \"{$hire->title}\".", $hire);
 
         return $this->ok('Money locked', $this->hireDetail($hire->fresh(), 'dropshipper'));
     }
@@ -52,7 +52,7 @@ class HireMoneyController extends FreelanceController
             return $this->refused($e);
         }
         $me = $request->user();
-        $this->notifyAdmins($me->id, 'Ad spend to check', ($me->business_name ?: $me->name) . " added \${$spend->usd} for \"{$hire->title}\".");
+        $this->notifyAdmins($me->id, 'Ad spend to check', ($me->business_name ?: $me->name) . " added \${$spend->usd} for \"{$hire->title}\".", $hire);
 
         return $this->ok('Ad spend added. ResellerBrain will check it.', $this->hireDetail($hire->fresh(), 'freelancer'), 201);
     }
@@ -84,7 +84,7 @@ class HireMoneyController extends FreelanceController
         } catch (ValidationException $e) {
             return $this->refused($e);
         }
-        $this->notify($spend->user_id, $this->adminId($request), $ok ? 'Ad spend approved' : 'Ad spend not accepted', "\${$spend->usd} of {$spend->spent_on->toDateString()}" . ($ok ? '.' : ": {$reason}"));
+        $this->notify($spend->user_id, $this->adminId($request), $ok ? 'Ad spend approved' : 'Ad spend not accepted', "\${$spend->usd} of {$spend->spent_on->toDateString()}" . ($ok ? '.' : ": {$reason}"), $this->expertLink($id));
 
         return $this->ok('Saved', $this->hireDetail(Hire::find($id), 'admin'));
     }
@@ -107,7 +107,7 @@ class HireMoneyController extends FreelanceController
             return $this->refused($e);
         }
         if ($payment->direction === Payment::OUT) {
-            $this->notify($payment->marketer_id, $this->adminId($request), 'Payment sent', '৳' . number_format($payment->amount, 2) . " by {$payment->method}" . ($payment->trx_id ? " ({$payment->trx_id})" : '') . " for ad job #{$id}.");
+            $this->notify($payment->marketer_id, $this->adminId($request), 'Payment sent', '৳' . number_format($payment->amount, 2) . " by {$payment->method}" . ($payment->trx_id ? " ({$payment->trx_id})" : '') . " for ad job #{$id}.", $this->expertLink($id));
         }
 
         return $this->ok('Payment saved', $this->hireDetail(Hire::find($id), 'admin'), 201);

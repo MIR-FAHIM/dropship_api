@@ -3,16 +3,19 @@
 namespace App\Http\Controllers;
 
 use App\Models\FreelanceHire as Hire;
+use App\Models\FreelanceHireSpend;
+use App\Models\FreelanceHireUpdate;
 use App\Models\User;
 use App\Service\ExpertPricing;
 use App\Service\HireForm;
+use App\Service\HireMoney;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Hire Experts, between the request and the work: the admin corrects the form and gives the job to an expert.
+ * Hire Experts, around the work: the admin corrects the form and gives the job to an expert; the expert reports the end of it.
  *  - The expert the dropshipper asked for keeps the price of the day of the request.
  *  - Another expert with another price: the dropshipper must agree first, only then does that expert see the job.
  */
@@ -66,7 +69,7 @@ class HireAssignmentController extends FreelanceController
         $hire = Hire::find($id);
         $who = $me->business_name ?: $me->name;
         $this->notifyAdmins($me->id, match ($result) { 'agreed' => 'Dropshipper agreed to the price', 'gone' => 'Expert is no longer available', default => 'Dropshipper refused the price' },
-            "{$who}: \"{$hire->title}\"");
+            "{$who}: \"{$hire->title}\"", $hire);
         if ($result === 'agreed') {
             $this->tellExpertAboutJob($hire, $me->id);
         }
@@ -183,7 +186,7 @@ class HireAssignmentController extends FreelanceController
             $this->notify($before->freelancer_id, $adminId, 'Job taken back', "ResellerBrain took back \"{$before->title}\".");
         }
         if ($hire->assign_status === Hire::ASSIGN_PRICE) {
-            $this->notify($hire->dropshipper_id, $adminId, 'Another expert, another price', "Please look at the new price for \"{$hire->title}\" and answer yes or no.");
+            $this->tellDropshipper($hire, $adminId, 'Another expert, another price', "Please look at the new price for \"{$hire->title}\" and answer yes or no.");
         } elseif ($hire->assign_status === Hire::ASSIGN_OFFERED) {
             $this->tellExpertAboutJob($hire, $adminId);
         }
@@ -222,7 +225,7 @@ class HireAssignmentController extends FreelanceController
                 $hire->update($new + ['details' => $details]);
                 $this->log($hire, $this->adminId($request), 'edited', $changes);
             });
-            $this->notify($hire->dropshipper_id, $this->adminId($request), 'Your request was updated', "ResellerBrain corrected \"{$hire->title}\". "
+            $this->tellDropshipper($hire, $this->adminId($request), 'Your request was updated', "ResellerBrain corrected \"{$hire->title}\". "
                 . ($this->money()->waitsForDropshipper($hire->fresh()) ? 'The total is waiting for your yes.' : 'Please have a look.'));
             $this->notifyExpert($hire, $this->adminId($request), 'Job details changed', "The details of \"{$hire->title}\" changed. Please have a look.");
         }
@@ -230,7 +233,76 @@ class HireAssignmentController extends FreelanceController
         return $this->ok('Saved', $this->hireDetail($hire->fresh(), 'admin'));
     }
 
+    /** POST /admin/freelance/hires/{id}/not-done {reason} — the expert said the work is finished, but something is missing. */
+    public function notDone(Request $request, int $id): JsonResponse
+    {
+        $reason = mb_substr(trim((string) $request->input('reason', '')), 0, 1000);
+        if ($reason === '') {
+            return $this->failed('Write what is missing, so the expert can do it.', 422, ['reason' => ['Write what is missing.']]);
+        }
+        $adminId = $this->adminId($request);
+        $done = DB::transaction(function () use ($id, $reason, $adminId) {
+            $hire = Hire::lockForUpdate()->find($id);
+            if (!$hire || !$hire->isWithExpert() || $hire->status !== Hire::STATUS_ACTIVE || !$hire->work_done_at) {
+                return false;
+            }
+            $hire->update(['work_done_at' => null, 'last_update_at' => now()]); // the days without an update count from here
+            $this->toExpertThread($hire, $adminId, 'admin', $reason);
+            $this->log($hire, $adminId, 'not_done', ['reason' => $reason]);
+
+            return true;
+        });
+        if (!$done) {
+            return $this->failed('The expert has not reported this job as finished.', 422);
+        }
+        $hire = Hire::find($id);
+        $this->notifyExpert($hire, $adminId, 'The work is not finished yet', "\"{$hire->title}\": {$reason}");
+
+        return $this->ok('Sent to the expert', $this->hireDetail($hire, 'admin'));
+    }
+
+    /* ======================= Expert ======================= */
+
+    /** POST /marketer/freelance/hires/{id}/done {note} — the work is finished; the admin checks it and closes the job. */
+    public function workDone(Request $request, int $id): JsonResponse
+    {
+        $me = $request->user();
+        $note = mb_substr(trim((string) $request->input('note', '')), 0, 1000);
+        $error = DB::transaction(function () use ($request, $id, $me, $note) {
+            $hire = $this->expertJobs($request)->lockForUpdate()->find($id);
+            if (!$hire || !$hire->isViaAdmin() || $hire->status !== Hire::STATUS_ACTIVE || $hire->assign_status !== Hire::ASSIGN_ACCEPTED) {
+                return 'Only a job that is in progress can be reported as finished.';
+            }
+            if ($hire->work_done_at || $hire->stop_requested_at) {
+                return 'ResellerBrain is already checking this job.';
+            }
+            if (HireMoney::billable($hire) && !FreelanceHireSpend::where('hire_id', $hire->id)->where('status', '!=', FreelanceHireSpend::REJECTED)->exists()) {
+                return 'Add your ad spend with a screenshot first.';
+            }
+            $hire->update(['work_done_at' => now(), 'last_update_at' => now()]);
+            if ($note !== '') {
+                $this->toExpertThread($hire, $me->id, 'freelancer', $note);
+            }
+            $this->log($hire, $me->id, 'work_done');
+
+            return null;
+        });
+        if ($error) {
+            return $this->failed($error, 422);
+        }
+        $hire = Hire::find($id);
+        $this->notifyAdmins($me->id, 'Expert finished the work', ($me->business_name ?: $me->name) . ": \"{$hire->title}\" — check it and complete the job.", $hire);
+        $this->tellDropshipper($hire, $me->id, 'The work is finished', "\"{$hire->title}\": ResellerBrain is checking it now. Write to us if something is missing.");
+
+        return $this->ok('ResellerBrain will check the work', $this->hireDetail($hire, 'freelancer'));
+    }
+
     /* ======================= shared ======================= */
+
+    private function toExpertThread(Hire $hire, ?int $userId, string $role, string $body): void
+    {
+        FreelanceHireUpdate::create(['hire_id' => $hire->id, 'user_id' => $userId, 'author_role' => $role, 'thread' => FreelanceHireUpdate::THREAD_EXPERT, 'body' => $body]);
+    }
 
     /** The expert already on the request keeps its price; for anyone else, the price of today. */
     private function quoteFor(Hire $hire, User $expert): ?array
@@ -285,7 +357,7 @@ class HireAssignmentController extends FreelanceController
     private function takeBack(Hire $hire): void
     {
         if ($hire->isWithExpert()) {
-            $hire->fill(['accepted_at' => null, 'last_update_at' => null, 'status' => $hire->status === Hire::STATUS_ACTIVE ? Hire::STATUS_CONTACTED : $hire->status]);
+            $hire->fill(['accepted_at' => null, 'last_update_at' => null, 'work_done_at' => null, 'status' => $hire->status === Hire::STATUS_ACTIVE ? Hire::STATUS_CONTACTED : $hire->status]);
         }
     }
 

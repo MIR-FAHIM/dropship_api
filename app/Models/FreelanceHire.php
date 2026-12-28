@@ -43,7 +43,7 @@ class FreelanceHire extends Model
         'decline_reason', 'cancel_reason', 'cancelled_by', 'accepted_at', 'completed_at', 'cancelled_at',
         'last_update_at', 'rating', 'review', 'reviewed_at', 'quote',
         'details', 'assign_status', 'assign_note', 'requested_expert_id', 'offer',
-        'money_status', 'locked_ads', 'locked_fee', 'charged_ads', 'charged_fee', 'money', 'settled_at', 'stop_requested_at', 'stop_reason',
+        'money_status', 'locked_ads', 'locked_fee', 'charged_ads', 'charged_fee', 'money', 'settled_at', 'stop_requested_at', 'stop_reason', 'work_done_at',
     ];
 
     /** Base rates, our markup, page links and who has the job: only hireDetail() and the lists decide who sees what of it. */
@@ -67,6 +67,7 @@ class FreelanceHire extends Model
         'charged_fee' => 'float',
         'settled_at' => 'datetime',
         'stop_requested_at' => 'datetime',
+        'work_done_at' => 'datetime',
     ];
 
     protected $appends = ['is_quiet'];
@@ -143,6 +144,16 @@ class FreelanceHire extends Model
         return $this->hasMany(FreelanceHireLog::class, 'hire_id');
     }
 
+    public function spends()
+    {
+        return $this->hasMany(FreelanceHireSpend::class, 'hire_id');
+    }
+
+    public function payments()
+    {
+        return $this->hasMany(FreelanceHirePayment::class, 'hire_id');
+    }
+
     public function updates()
     {
         return $this->hasMany(FreelanceHireUpdate::class, 'hire_id');
@@ -151,7 +162,7 @@ class FreelanceHire extends Model
     /** Active, and no progress update for QUIET_DAYS days (counted from acceptance when none yet). */
     public function getIsQuietAttribute(): bool
     {
-        if ($this->status !== self::STATUS_ACTIVE || ($this->isViaAdmin() && $this->assign_status !== self::ASSIGN_ACCEPTED)) { // no expert in the system who could post one
+        if ($this->status !== self::STATUS_ACTIVE || $this->work_done_at || ($this->isViaAdmin() && $this->assign_status !== self::ASSIGN_ACCEPTED)) { // no expert in the system who could post one
             return false;
         }
         $since = $this->last_update_at ?? $this->accepted_at;

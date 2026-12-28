@@ -185,6 +185,7 @@ Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::put('/hires/{id}/form', [\App\Http\Controllers\HireAssignmentController::class, 'saveForm'])->whereNumber('id');
     Route::get('/products', [\App\Http\Controllers\HireAssignmentController::class, 'adminProducts']);
     Route::post('/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'adminUpdate'])->whereNumber('id');
+    Route::post('/hires/{id}/not-done', [\App\Http\Controllers\HireAssignmentController::class, 'notDone'])->whereNumber('id');
     Route::post('/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'adminCancel'])->whereNumber('id');
 });
 
@@ -265,6 +266,7 @@ Route::prefix('marketer')->name('marketer.panel.')->group(function () {
     Route::post('/freelance/hires/{id}/accept', [\App\Http\Controllers\FreelanceController::class, 'accept'])->whereNumber('id')->name('freelance.accept');
     Route::post('/freelance/hires/{id}/decline', [\App\Http\Controllers\FreelanceController::class, 'decline'])->whereNumber('id')->name('freelance.decline');
     Route::post('/freelance/hires/{id}/cancel', [\App\Http\Controllers\FreelanceController::class, 'freelancerCancel'])->whereNumber('id')->name('freelance.cancel');
+    Route::post('/freelance/hires/{id}/done', [\App\Http\Controllers\HireAssignmentController::class, 'workDone'])->whereNumber('id')->middleware('throttle:20,1')->name('freelance.done');
     Route::post('/freelance/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'freelancerUpdate'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.updates');
     Route::post('/freelance/hires/{id}/spends', [\App\Http\Controllers\HireMoneyController::class, 'addSpend'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.spends');
     Route::delete('/freelance/hires/{id}/spends/{spendId}', [\App\Http\Controllers\HireMoneyController::class, 'deleteSpend'])->whereNumber(['id', 'spendId'])->name('freelance.spends.destroy');

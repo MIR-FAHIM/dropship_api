@@ -2,6 +2,7 @@
 
 namespace App\Service;
 
+use App\Http\Controllers\MarketerPaymentAccountController;
 use App\Models\FreelanceHire as Hire;
 use App\Models\FreelanceHirePayment as Payment;
 use App\Models\FreelanceHireSpend as Spend;
@@ -300,11 +301,13 @@ class HireMoney
         return ['ready' => $can, 'can_add' => $can, 'left_usd' => $can ? $this->leftUsd($hire) : 0,
             'account' => ($a = $this->accounts($hire)->firstWhere('marketer_id', $id)) ? array_diff_key($a, ['can_pay' => 1]) : null,
             'stop_requested' => $hire->stop_requested_at !== null,
+            'has_pay_account' => app(MarketerPaymentAccountController::class)->accountsOf($id) !== [],
             'spends' => $this->spends($hire)->where('user_id', $id)->sortByDesc('id')->map(fn (Spend $s) => $s->only(['id', 'usd', 'cost', 'image', 'note', 'status', 'reject_reason']) + ['spent_on' => $s->spent_on->toDateString()])->values(),
             'payments' => $this->payments($hire)->where('marketer_id', $id)->whereNull('voided_at')->sortByDesc('id')->map(fn (Payment $p) => $p->only(['id', 'direction', 'amount', 'method', 'trx_id', 'paid_at']))->values()];
     }
 
-    public function forAdmin(Hire $hire): ?array
+    /** $accountsAdmin: this admin pays the marketers, so they also see where each one wants the money. */
+    public function forAdmin(Hire $hire, bool $accountsAdmin = false): ?array
     {
         if (!self::billable($hire)) {
             return null;
@@ -320,7 +323,8 @@ class HireMoney
             + $this->forDropshipper($hire) + [
                 'stop_reason' => $hire->stop_reason, 'settled_at' => $hire->settled_at, 'agreed_at' => $hire->money['agreed_at'] ?? null,
                 'spends' => $spends->sortByDesc('id')->map(fn (Spend $s) => $s->only(['id', 'usd', 'charge', 'cost', 'image', 'note', 'status', 'reject_reason']) + ['spent_on' => $s->spent_on->toDateString(), 'by' => $names[$s->user_id] ?? null])->values(),
-                'accounts' => $accounts->map(fn ($a) => $a + ['name' => $names[$a['marketer_id']] ?? "#{$a['marketer_id']}"])->values(),
+                'accounts' => $accounts->map(fn ($a) => $a + ['name' => $names[$a['marketer_id']] ?? "#{$a['marketer_id']}",
+                    'pay_to' => $accountsAdmin ? app(MarketerPaymentAccountController::class)->accountsOf($a['marketer_id']) : []])->values(),
                 'payments' => $payments->sortByDesc('id')->map(fn (Payment $p) => $p->only(['id', 'marketer_id', 'direction', 'amount', 'method', 'trx_id', 'note', 'paid_at', 'voided_at']) + ['to' => $names[$p->marketer_id] ?? null, 'by' => $names[$p->created_by] ?? null])->values(),
                 'income' => $hire->money_status === Hire::MONEY_SETTLED ? round($hire->charged_ads + $hire->charged_fee - $earned, 2) : null,
             ];
@@ -346,14 +350,15 @@ class HireMoney
 
     /* ---------- */
 
-    private function spends(Hire $hire): Collection
+    /** Fresh from the database, except in lists, which load the rows of all jobs at once. */
+    public function spends(Hire $hire): Collection
     {
-        return Spend::where('hire_id', $hire->id)->get();
+        return $hire->relationLoaded('spends') ? $hire->spends : Spend::where('hire_id', $hire->id)->get();
     }
 
     private function payments(Hire $hire): Collection
     {
-        return Payment::where('hire_id', $hire->id)->get();
+        return $hire->relationLoaded('payments') ? $hire->payments : Payment::where('hire_id', $hire->id)->get();
     }
 
     private function log(Hire $hire, ?int $by, string $action, array $data): void

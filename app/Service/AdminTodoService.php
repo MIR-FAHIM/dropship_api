@@ -47,7 +47,7 @@ class AdminTodoService
     public function list(bool $accounts): array
     {
         $tasks = [];
-        foreach ($this->tasks() as $key => [$accountsOnly, $count]) {
+        foreach ($this->tasks($accounts) as $key => [$accountsOnly, $count]) {
             if ($accountsOnly && !$accounts) {
                 continue;
             }
@@ -71,7 +71,7 @@ class AdminTodoService
     }
 
     /** key => [accounts admins only, counter], in order of importance. */
-    private function tasks(): array
+    private function tasks(bool $accounts): array
     {
         return [
             'orders' => [false, fn () => $this->waiting(Order::where('status', Order::STATUS_PENDING), 24)],
@@ -90,7 +90,8 @@ class AdminTodoService
                 ->whereHas('marketerProfile', fn ($q) => $q->where('application_status', 'pending')), 24)],
             'kyc' => [true, fn () => $this->kyc()],
             'hires' => [false, fn () => $this->waiting(FreelanceHire::query()->toAssign(), 24)],
-            'hire_money' => [true, fn () => $this->waiting(FreelanceHire::query()->moneyWork(), 24, 'updated_at')],
+            'hire_next' => [false, fn () => $this->waiting(FreelanceHire::whereIn('id', app(HireProgress::class)->waitingForAdmin($accounts, ['start', 'quiet', 'budget_used', 'finish'])), 24, 'updated_at')],
+            'hire_money' => [true, fn () => $this->waiting(app(HireProgress::class)->moneyWork(FreelanceHire::query()), 24, 'updated_at')],
             'expert_proofs' => [true, fn () => $this->proofs()],
             'campaign_help' => [false, fn () => $this->campaignHelp()],
             'vendor_invoices' => [true, fn () => $this->waiting(SettlementInvoice::where('type', SettlementInvoice::TYPE_VENDOR_SETTLEMENT)
