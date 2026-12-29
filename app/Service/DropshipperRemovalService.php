@@ -71,6 +71,7 @@ class DropshipperRemovalService
         'reviews' => ['reviews', 'user_id'],
         'support_tickets' => ['support_tickets', 'user_id'],
         'nursing_cases' => ['nursing_cases', 'user_id'],
+        'potential_dropshippers' => ['potential_dropshippers', 'user_id'],
         'seller_team_logs' => ['seller_team_logs', 'user_id'],
         'edit_logs' => ['user_edit_logs', 'user_id'],
         'password_change_logs' => ['password_change_logs', 'user_id'],

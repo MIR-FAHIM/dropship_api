@@ -328,6 +328,14 @@ Route::prefix('nursing')->middleware('admin')->group(function () {
     Route::put('/{id}/answers', [\App\Http\Controllers\NursingController::class, 'answers'])->whereNumber('id');
 });
 
+// Potential dropshippers (admin): scored by their last 14 days, and what the team did with them
+Route::prefix('potential-dropshippers')->middleware('admin')->group(function () {
+    Route::get('/', [\App\Http\Controllers\PotentialDropshipperController::class, 'index']);
+    Route::get('/search', [\App\Http\Controllers\PotentialDropshipperController::class, 'search']);
+    Route::patch('/{userId}', [\App\Http\Controllers\PotentialDropshipperController::class, 'update'])->whereNumber('userId');
+    Route::post('/{userId}/invite-marketing', [\App\Http\Controllers\PotentialDropshipperController::class, 'inviteMarketing'])->whereNumber('userId')->middleware('throttle:60,1');
+});
+
 // Nursing funnel (dropshipper): Take Care form and setup tasks
 Route::prefix('me/take-care')->group(function () {
     Route::get('/', [\App\Http\Controllers\TakeCareController::class, 'show']);
