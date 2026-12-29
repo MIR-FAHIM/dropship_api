@@ -44,7 +44,7 @@ class PublicStoreProductPageTest extends TestCase
             'name'             => 'Silver Crest Electric Grinder 1500 Watt',
             'slug'             => 'silver-crest-grinder-base',
             'added_by'         => 'admin',
-            'vendor_id'        => $reseller->id,
+            'vendor_id'        => \App\Models\Vendor::create(['user_id' => $reseller->id, 'shop_name' => 'Shop', 'is_active' => true])->id,
             'category_id'      => $category->id,
             'unit_price'       => 500,
             'admin_price'      => 550,

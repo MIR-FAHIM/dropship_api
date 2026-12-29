@@ -53,7 +53,12 @@ class ResellerProductPageController extends Controller
     /** Full record for the shop's owner and admins, the public fields for everyone else. */
     private function pageFor(?User $viewer, ResellerProductPage $page): ResellerProductPage|array
     {
-        return PublicShopData::mayManageShop($viewer, $page->reseller_id) ? $page : PublicShopData::page($page);
+        if (!PublicShopData::mayManageShop($viewer, $page->reseller_id)) {
+            return PublicShopData::page($page);
+        }
+        Product::flagOrderable([$page->product]);
+
+        return $page;
     }
 
     private function uniqueSlug(string $base, ?int $ignoreId = null): string

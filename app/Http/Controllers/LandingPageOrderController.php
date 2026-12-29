@@ -353,6 +353,10 @@ class LandingPageOrderController extends Controller
                 return $this->failed('Selling price can not be less than admin price', $priceError, 422);
             }
 
+            if (!Product::find($validated['product_id'] ?? null)?->canBeOrdered()) {
+                return $this->failed(Product::NOT_ORDERABLE_MESSAGE, ['product_id' => $validated['product_id'] ?? null], 422);
+            }
+
             $landingOrder = LandingPageOrder::create($validated);
             $this->notifyLandingOrderCreated($landingOrder);
             // Facebook Pixel phase 2: server-side Purchase (after the response; never blocks the order).
@@ -512,6 +516,9 @@ class LandingPageOrderController extends Controller
             $product = $landingOrder->product ?: Product::find($landingOrder->product_id);
             if (!$product) {
                 return $this->failed('Product not found for this landing page order', null, 404);
+            }
+            if (!$product->canBeOrdered()) {
+                return $this->failed(Product::NOT_ORDERABLE_MESSAGE, ['product_id' => $product->id], 422);
             }
 
             $quantity = max(1, (int) $landingOrder->quantity);

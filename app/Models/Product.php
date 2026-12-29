@@ -131,6 +131,39 @@ class Product extends Model
             ->whereHas('vendor', fn (Builder $vendor) => $vendor->where('is_active', 1));
     }
 
+    /**
+     * The one rule for "can this product be ordered now": published, approved and its vendor is active.
+     * Used by the cart, checkout, landing page orders, the partner API and the dropshipper lists.
+     */
+    public const NOT_ORDERABLE_MESSAGE = 'এই পণ্যটি এখন পাওয়া যাচ্ছে না।';
+
+    public function scopeOrderable(Builder $query): Builder
+    {
+        return $query->where('published', 1)->where('approved', 1)
+            ->whereHas('vendor', fn (Builder $vendor) => $vendor->where('is_active', 1));
+    }
+
+    public function canBeOrdered(): bool
+    {
+        return (int) $this->published === 1 && (int) $this->approved === 1
+            && ($this->relationLoaded('vendor')
+                ? (bool) $this->vendor?->is_active
+                : Vendor::whereKey($this->vendor_id)->where('is_active', 1)->exists());
+    }
+
+    /** Adds is_orderable to each product for the pages, with one vendor query and no vendor data loaded. */
+    public static function flagOrderable(iterable $products): void
+    {
+        $products = collect($products)->filter();
+        $active = Vendor::whereIn('id', $products->pluck('vendor_id')->filter()->unique())
+            ->where('is_active', 1)->pluck('id')->flip();
+
+        foreach ($products as $product) {
+            $product->setAttribute('is_orderable', (int) $product->published === 1
+                && (int) $product->approved === 1 && $active->has($product->vendor_id));
+        }
+    }
+
     // ✅ Relationships
     public function user()
     {

@@ -578,6 +578,8 @@ class ProductController extends Controller
             }
             $products = $query->latest()->paginate($perPage);
 
+            Product::flagOrderable($products->getCollection());
+
             if ($adminView) {
                 $products->getCollection()->transform(function (Product $p) {
                     $c = ProductReadinessService::checklist($p);
@@ -720,6 +722,7 @@ class ProductController extends Controller
 
             $perPage = (int) $request->get('per_page', 24);
             $products = $query->latest()->paginate($perPage);
+            Product::flagOrderable($products->getCollection());
 
             return $this->success('Products fetched successfully', $products, 200,);
         } catch (\Throwable $e) {
@@ -772,6 +775,7 @@ class ProductController extends Controller
 
             $perPage = (int) $request->get('per_page', 24);
             $products = $query->latest()->paginate($perPage);
+            Product::flagOrderable($products->getCollection());
 
             return $this->success('Products fetched successfully', $products, 200,);
         } catch (\Throwable $e) {
@@ -838,6 +842,7 @@ class ProductController extends Controller
             }
 
             $product->setAttribute('reseller_product_page', $resellerProductPage);
+            Product::flagOrderable([$product]);
 
             return $this->success('Product fetched successfully', $product);
         } catch (\Throwable $e) {
@@ -1264,6 +1269,7 @@ class ProductController extends Controller
 
             $perPage = (int) $request->get('per_page', 24);
             $products = $query->latest()->paginate($perPage);
+            Product::flagOrderable($products->getCollection());
 
             return $this->success('Products fetched successfully', $products, 200,);
         } catch (\Throwable $e) {

@@ -35,7 +35,7 @@ class FacebookPixelTest extends TestCase
         ]);
         $category = Category::create(['name' => 'Kitchen', 'slug' => 'kitchen', 'order_level' => 1, 'commision_rate' => 0]);
         $product = Product::create([
-            'name' => 'Multi Cooker', 'slug' => 'multi-cooker', 'added_by' => 'admin', 'vendor_id' => $this->reseller->id,
+            'name' => 'Multi Cooker', 'slug' => 'multi-cooker', 'added_by' => 'admin', 'vendor_id' => \App\Models\Vendor::create(['user_id' => $this->reseller->id, 'shop_name' => 'Shop', 'is_active' => true])->id,
             'category_id' => $category->id, 'unit_price' => 500, 'admin_price' => 550, 'max_resell_price' => 1500,
             'purchase_price' => 450, 'published' => 1, 'approved' => 1,
         ]);

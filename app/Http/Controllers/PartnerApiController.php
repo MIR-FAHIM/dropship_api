@@ -20,7 +20,7 @@ use Illuminate\Support\Str;
 class PartnerApiController extends Controller
 {
     private const PRODUCT_RELATIONS = [
-        'primaryImage', 'images.image', 'category', 'productAttributes.attribute', 'productAttributes.value',
+        'vendor:id,is_active', 'primaryImage', 'images.image', 'category', 'productAttributes.attribute', 'productAttributes.value',
     ];
 
     /** Delivery charge the partner's customer pays: 70 inside Dhaka, 130 elsewhere (same as the panel). */
@@ -39,7 +39,7 @@ class PartnerApiController extends Controller
 
     private function isOrderable(Product $product): bool
     {
-        return (int) $product->published === 1 && (int) $product->approved === 1;
+        return $product->canBeOrdered();
     }
 
     /**
@@ -272,8 +272,7 @@ class PartnerApiController extends Controller
         try {
             $query = Product::query()
                 ->with(self::PRODUCT_RELATIONS)
-                ->where('published', 1)
-                ->where('approved', 1);
+                ->orderable();
 
             // Filter in stock only (default true)
             if ($request->boolean('in_stock_only', true)) {
@@ -323,8 +322,7 @@ class PartnerApiController extends Controller
     public function productDetails(Request $request, string|int $id): JsonResponse
     {
         $product = Product::with(self::PRODUCT_RELATIONS)
-            ->where('published', 1)
-            ->where('approved', 1)
+            ->orderable()
             ->where(function ($q) use ($id) {
                 if (is_numeric($id)) {
                     $q->where('id', $id)->orWhere('sku', (string) $id);

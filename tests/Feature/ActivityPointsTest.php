@@ -135,7 +135,7 @@ class ActivityPointsTest extends TestCase
     public function test_a_cart_add_still_counts_after_the_cart_is_emptied(): void
     {
         $vendorUser = $this->user('vendor');
-        $vendor = DB::table('vendors')->insertGetId(['user_id' => $vendorUser->id, 'shop_name' => 'S', 'created_at' => now(), 'updated_at' => now()]);
+        $vendor = DB::table('vendors')->insertGetId(['user_id' => $vendorUser->id, 'shop_name' => 'S', 'is_active' => 1, 'created_at' => now(), 'updated_at' => now()]);
         $product = \App\Models\Product::create(['name' => 'Kettle', 'added_by' => (string) $vendorUser->id, 'vendor_id' => $vendor, 'category_id' => 1,
             'unit_price' => 100, 'admin_price' => 130, 'slug' => 'kettle', 'published' => 1, 'approved' => 1]);
 

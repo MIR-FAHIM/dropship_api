@@ -511,6 +511,19 @@ class OrderController extends Controller
                 $resolvedItems = $cartItems;
             }
 
+            // Also stops old carts and saved links when the vendor was switched off later.
+            foreach ($resolvedItems as $item) {
+                if (!$item->product || !$item->product->canBeOrdered()) {
+                    $name = $item->product?->name;
+                    $errorData = ['product_id' => $item->product_id, 'product_name' => $name];
+                    $this->storeOrderError($request, 'Checkout failed: product is not available', $this->resolveCheckoutUser($request), 'warning', null, $errorData);
+
+                    return $this->failed($name
+                        ? "“{$name}” এখন পাওয়া যাচ্ছে না।" . ($cart ? ' কার্ট থেকে সরিয়ে আবার চেষ্টা করুন।' : '')
+                        : Product::NOT_ORDERABLE_MESSAGE, $errorData, 422);
+                }
+            }
+
             $shippingFee = (float) $request->input('delivery_charge', 0);
             $discount = 0;
             $subtotal = 0;

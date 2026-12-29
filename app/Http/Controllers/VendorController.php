@@ -606,6 +606,7 @@ class VendorController extends Controller
             // Content checklist (photos, video, description, Facebook content, Q&A, winning) per product.
             ProductReadinessService::withChecklistCounts($query);
             $products = $query->orderBy('id', 'desc')->paginate(20);
+            Product::flagOrderable($products->getCollection());
             $products->getCollection()->transform(function (Product $p) use ($hidden) {
                 $c = ProductReadinessService::vendorChecklist($p);
                 $p->setAttribute('content_pending', $c['pending']);

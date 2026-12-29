@@ -64,7 +64,7 @@ class PartnerWebhookService
 
         $data = [
             'product_id' => $product->id,
-            'available' => (int) $product->published === 1 && (int) $product->approved === 1 && (int) $product->current_stock > 0,
+            'available' => $product->canBeOrdered() && (int) $product->current_stock > 0,
             'updated_at' => $product->updated_at?->toIso8601String(),
         ];
 

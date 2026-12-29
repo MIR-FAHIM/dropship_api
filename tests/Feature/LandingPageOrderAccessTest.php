@@ -35,7 +35,7 @@ class LandingPageOrderAccessTest extends TestCase
 
     private function orderFor(User $reseller, string $phone): LandingPageOrder
     {
-        $product = Product::create(['name' => 'Grinder', 'slug' => 'grinder-' . $reseller->id, 'added_by' => 'admin', 'vendor_id' => 1,
+        $product = Product::create(['name' => 'Grinder', 'slug' => 'grinder-' . $reseller->id, 'added_by' => 'admin', 'vendor_id' => \App\Models\Vendor::create(['user_id' => $reseller->id, 'shop_name' => 'Shop', 'is_active' => true])->id,
             'category_id' => 1, 'unit_price' => 500, 'admin_price' => 550, 'published' => 1, 'approved' => 1]);
         $page = ResellerProductPage::create(['reseller_id' => $reseller->id, 'product_id' => $product->id, 'slug' => 'page-' . $reseller->id,
             'title' => 'Grinder', 'selling_price' => 900, 'status' => 'published']);

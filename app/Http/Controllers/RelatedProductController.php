@@ -68,11 +68,15 @@ class RelatedProductController extends Controller
                 'relatedProduct.subCategory',
                 'relatedProduct.shop',
             ])
-            ->orderBy('priority')
-            ->get();
+            ->orderBy('priority');
+        $viewer = ApiTokenService::resolveUser($request->bearerToken());
+        if (!$viewer?->isAdminTeam()) {
+            $items->whereHas('relatedProduct', fn ($product) => $product->orderable());
+        }
+        $items = $items->get();
 
         // Prices are shown after login only.
-        if (!ApiTokenService::resolveUser($request->bearerToken())) {
+        if (!$viewer) {
             $items = $items->map(fn (RelatedProduct $item) => $item->only(['id', 'product_id', 'priority']) + [
                 'related_product' => $item->relatedProduct ? PublicShopData::card($item->relatedProduct) : null,
             ]);

@@ -46,7 +46,7 @@ class PartnerApiTest extends TestCase
         ]);
 
         $vendorUser = User::factory()->create(['user_type' => 'vendor', 'banned' => 0]);
-        $vendor = Vendor::create(['user_id' => $vendorUser->id, 'shop_name' => 'Shop']);
+        $vendor = Vendor::create(['user_id' => $vendorUser->id, 'shop_name' => 'Shop', 'is_active' => true]);
         $category = Category::create(['name' => 'Kitchen', 'slug' => 'kitchen']);
 
         $this->product = Product::create([
@@ -204,6 +204,17 @@ class PartnerApiTest extends TestCase
         ]), $this->headers())->assertStatus(422);
 
         $this->assertSame(0, Order::count());
+    }
+
+    public function test_products_of_an_inactive_vendor_are_not_sold(): void
+    {
+        $this->product->vendor->update(['is_active' => false]);
+
+        $this->getJson('/api/partner/v1/products', $this->headers())->assertOk()->assertJsonPath('data.total', 0);
+        $this->getJson("/api/partner/v1/products/{$this->product->id}", $this->headers())->assertNotFound();
+        $this->getJson("/api/partner/v1/products?ids={$this->product->id}", $this->headers())
+            ->assertOk()->assertJsonPath('data.unavailable_ids', [$this->product->id]);
+        $this->postJson('/api/partner/v1/orders/create', $this->orderBody(), $this->headers())->assertStatus(422);
     }
 
     public function test_variant_must_belong_to_the_product(): void

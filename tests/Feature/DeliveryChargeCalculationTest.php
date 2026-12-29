@@ -116,6 +116,7 @@ class DeliveryChargeCalculationTest extends TestCase
             'banned'    => 0,
         ]);
         $vendor = Vendor::create([
+            'is_active' => true,
             'user_id'   => $vendorUser->id,
             'shop_name' => 'Test Vendor Shop',
             'district'  => $dhakaDist->id,

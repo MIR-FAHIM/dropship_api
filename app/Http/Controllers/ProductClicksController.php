@@ -161,6 +161,11 @@ class ProductClicksController extends Controller
 
             $query = $this->rankedClicks($limit);
 
+            // Admins see every product in their clicks report; everyone else only what can be ordered.
+            if (!($request->attributes->get('api_user') ?? $request->user())?->isAdminTeam()) {
+                $query->whereHas('product', fn ($product) => $product->orderable());
+            }
+
             if ($request->filled('start_date')) {
                 $query->whereDate('created_at', '>=', $request->input('start_date'));
             }

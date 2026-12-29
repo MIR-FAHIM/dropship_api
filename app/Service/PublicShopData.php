@@ -91,6 +91,7 @@ class PublicShopData
     public static function product(Product $product): array
     {
         return self::card($product) + [
+            'is_orderable' => $product->canBeOrdered(),
             'images' => $product->images->map(fn ($image) => [
                 'id' => $image->id,
                 'alt_text' => $image->alt_text,

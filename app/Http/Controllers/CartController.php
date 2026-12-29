@@ -90,6 +90,8 @@ class CartController extends Controller
             $cart->load(['items.product.primaryImage',  'items.shop.district', 
             'items.product.productDiscount', 'items.productAttribute.attribute', 'items.productAttribute.value']);
 
+            Product::flagOrderable($cart->items->pluck('product'));
+
             return $this->success('Active cart fetched successfully', $cart);
         } catch (\Throwable $e) {
             return $this->failed('Something went wrong', ['error' => $e->getMessage()], 500);
@@ -117,6 +119,9 @@ class CartController extends Controller
             $product = Product::with('productDiscount')->find($validated['product_id']);
             if (!$product) {
                 return $this->failed('Product not found', null, 404);
+            }
+            if (!$product->canBeOrdered()) {
+                return $this->failed(Product::NOT_ORDERABLE_MESSAGE, ['product_id' => $product->id], 422);
             }
 
             $unitPrice = $this->normalizePrice($product->unit_price);

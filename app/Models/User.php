@@ -155,6 +155,15 @@ class User extends Model
         return $this->hasMany(ApiToken::class);
     }
 
+    /** The same roles the `admin` middleware lets in. */
+    public function isAdminTeam(): bool
+    {
+        return (int) $this->banned === 0 && (bool) array_intersect(
+            [strtolower((string) $this->user_type), strtolower((string) $this->role)],
+            ['admin', 'superadmin', 'product manager'],
+        );
+    }
+
     public function canManagePlatformAccounts(): bool
     {
         return $this->banned === 0 && (bool) array_intersect(

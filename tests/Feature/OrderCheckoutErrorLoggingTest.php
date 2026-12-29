@@ -111,7 +111,8 @@ class OrderCheckoutErrorLoggingTest extends TestCase
         $product = Product::create([
             'name'        => 'Wireless Mouse',
             'slug'        => 'wireless-mouse',
-            'vendor_id'   => $user->id,
+            'vendor_id'   => \App\Models\Vendor::create(['user_id' => $user->id, 'shop_name' => 'Shop', 'is_active' => true])->id,
+            'approved'    => 1,
             'category_id' => $category->id,
             'unit_price'  => 100,
             'admin_price' => 120,

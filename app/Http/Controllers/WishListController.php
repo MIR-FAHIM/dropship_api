@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use App\Models\Product;
 use App\Models\WishList;
 use App\Service\RecordAccess;
 use Illuminate\Http\Response;
@@ -63,6 +64,7 @@ class WishListController extends Controller
             ->where('status', 1)
             ->with('product', 'product.primaryImage', 'product.shop', 'product.category', 'product.subcategory',   'product.brand')
             ->get();
+        Product::flagOrderable($items->pluck('product'));
 
         return response()->json([
             'count' => $items->count(),

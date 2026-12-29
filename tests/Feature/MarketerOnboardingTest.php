@@ -374,7 +374,7 @@ class MarketerOnboardingTest extends TestCase
     {
         $category = Category::create(['name' => 'Test Category', 'slug' => 'test-category']);
         $product = Product::create([
-            'name' => 'Product', 'slug' => 'product', 'vendor_id' => $dropshipper->id,
+            'name' => 'Product', 'slug' => 'product', 'vendor_id' => \App\Models\Vendor::create(['user_id' => $dropshipper->id, 'shop_name' => 'Shop', 'is_active' => true])->id, 'approved' => 1,
             'category_id' => $category->id, 'unit_price' => 100, 'admin_price' => 120, 'current_stock' => 10,
         ]);
         $page = ResellerProductPage::create([
