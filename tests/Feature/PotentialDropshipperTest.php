@@ -128,6 +128,17 @@ class PotentialDropshipperTest extends TestCase
         $this->assertSame($p['Keen']['score'], array_sum(array_column($p['Keen']['reasons'], 'points')));
     }
 
+    public function test_actions_of_today_count_at_once_and_only_once(): void
+    {
+        $u = $this->person('Today');
+        $type = DB::table('activity_event_types')->where('code', 'product.quick_order_open')->value('id');
+        DB::table('activity_events')->insert(['created_at' => '2026-12-29 05:00:00', 'user_id' => $u->id, 'event_type_id' => $type]);
+        $this->opens($u, 5, '2026-12-29 05:00:00');
+        $this->did($u, 'product.quick_order_open', '2026-12-29'); // today's summary of the same event
+        $reason = collect($this->people()['Today']['reasons'])->firstWhere('key', 'quick_order');
+        $this->assertSame(1, $reason['value']);
+    }
+
     public function test_opens_are_counted_on_dhaka_days(): void
     {
         $u = $this->person('Night');

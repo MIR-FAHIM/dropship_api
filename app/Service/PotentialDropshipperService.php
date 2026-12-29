@@ -46,10 +46,6 @@ class PotentialDropshipperService
         'product.video_download', 'product.video_copy_link', 'social.copy_caption', 'qa.copy_answer',
     ];
 
-    public function __construct(private readonly ActivityEventService $events)
-    {
-    }
-
     /** The points, for the "how is this counted" part of the page. */
     public function rules(): array
     {
@@ -63,13 +59,12 @@ class PotentialDropshipperService
 
     public function list(): array
     {
-        $this->events->refreshToday();
         $today = now(ActivityEventService::TZ)->startOfDay();
         $fromDay = $today->copy()->subDays(self::DAYS - 1);
         $from = $fromDay->copy()->utc();
 
         $opens = $this->opens($from);
-        $actions = $this->actions($fromDay->toDateString());
+        $actions = $this->actions($fromDay, $today);
         $campaigns = DB::table('product_campaign_dropshippers')->orderByDesc('id')
             ->get(['user_id', 'product_id', 'status', 'answer', 'answered_at', 'seen_at', 'created_at'])->groupBy('user_id');
         $hires = FreelanceHire::whereIn('status', [...FreelanceHire::OPEN_STATUSES, FreelanceHire::STATUS_COMPLETED])->orderByDesc('id')
@@ -137,7 +132,7 @@ class PotentialDropshipperService
             'level' => $score >= self::HOT ? 'hot' : ($score >= self::WARM ? 'warm' : 'low'),
             'stage' => $stage, 'track' => $track,
             'marketing_invited_at' => $work?->marketing_invited_at?->toIso8601String(),
-            'hire' => ($hire = $hires->first()) ? ['id' => $hire->id, 'title' => $hire->title, 'status' => $hire->status] : null,
+            'hire' => ($hire = $hires->first()) ? ['id' => $hire->id, 'title' => $hire->title, 'status' => $hire->status, 'requested_at' => $hire->created_at?->toIso8601String()] : null,
             'added' => (bool) $work?->added_at,
             'group' => match (true) {
                 (bool) $answered => 'said_yes',
@@ -149,7 +144,8 @@ class PotentialDropshipperService
             'reasons' => $reasons,
             'last_open_at' => $opens ? Carbon::parse($opens['last_at'], 'UTC')->toIso8601String() : null,
             'products' => array_slice($opens['products'] ?? [], 0, 3, true),
-            'recommended' => $campaigns->map(fn ($c) => ['product_id' => (int) $c->product_id, 'status' => $c->status, 'answer' => $c->answer])->values()->all(),
+            'recommended' => $campaigns->map(fn ($c) => ['product_id' => (int) $c->product_id, 'status' => $c->status, 'answer' => $c->answer,
+                'invited_at' => $c->created_at, 'seen_at' => $c->seen_at, 'answered_at' => $c->answered_at])->values()->all(),
             'orders' => (int) ($orders->n ?? 0), 'orders_completed' => (int) ($orders->completed ?? 0),
             'last_order_at' => $lastOrder?->toIso8601String(),
             'status' => $status, 'note' => $work?->note,
@@ -200,14 +196,21 @@ class PotentialDropshipperService
             ]);
     }
 
-    /** Button actions per person: user_id => [code => times]. */
-    private function actions(string $fromDay): Collection
+    /**
+     * Button actions per person: user_id => [code => times]. Past days come from the daily summary, today from the
+     * raw events, so today is always complete and reading the list writes nothing.
+     */
+    private function actions(Carbon $fromDay, Carbon $today): Collection
     {
-        return DB::table('activity_daily_users as d')->join('activity_event_types as t', 't.id', '=', 'd.event_type_id')
-            ->whereIn('t.code', [...self::MATERIAL_CODES, self::QUICK_ORDER_CODE, self::TAKE_CARE_CODE])
-            ->where('d.day', '>=', $fromDay)
-            ->groupBy('d.user_id', 't.code')->selectRaw('d.user_id, t.code, SUM(d.count) as n')->get()
-            ->groupBy('user_id')->map(fn (Collection $r) => $r->pluck('n', 'code'));
+        $types = DB::table('activity_event_types')->whereIn('code', [...self::MATERIAL_CODES, self::QUICK_ORDER_CODE, self::TAKE_CARE_CODE])->pluck('code', 'id');
+        $past = DB::table('activity_daily_users')->whereIn('event_type_id', $types->keys())
+            ->where('day', '>=', $fromDay->toDateString())->where('day', '<', $today->toDateString())
+            ->groupBy('user_id', 'event_type_id')->selectRaw('user_id, event_type_id, SUM(count) as n')->get();
+        $now = DB::table('activity_events')->whereIn('event_type_id', $types->keys())->where('created_at', '>=', $today->copy()->utc())
+            ->groupBy('user_id', 'event_type_id')->selectRaw('user_id, event_type_id, COUNT(*) as n')->get();
+
+        return $past->concat($now)->groupBy('user_id')->map(fn (Collection $rows) => $rows
+            ->groupBy(fn ($r) => $types[$r->event_type_id])->map(fn (Collection $r) => (int) $r->sum('n')));
     }
 
     /** Puts names on the product ids; says which ones can be ordered now. */

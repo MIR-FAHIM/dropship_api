@@ -270,7 +270,8 @@ class ClaudeAdminConnectorTest extends TestCase
         [$chat, $lead, $marketer] = $this->people();
         $key = $this->keys()['access_token'];
         $tools = $this->rpc($key, 'tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(19, $tools);
+        $this->assertCount(21, $tools);
+        \App\Models\PotentialDropshipper::create(['user_id' => $this->quiet->id, 'status' => 'follow_up', 'follow_up_on' => '2026-12-23', 'contacted_at' => now(), 'note' => 'Call 01722 222 222 after five', 'updated_by' => $this->boss->id]);
         $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month'],
             'read_whatsapp_chat' => ['chat_id' => $chat->id], 'get_lead' => ['lead_id' => $lead->id], 'get_marketer' => ['marketer_id' => $marketer->id]];
         $writes = [];
@@ -486,6 +487,55 @@ class ClaudeAdminConnectorTest extends TestCase
 
         $this->toolError($key, 'list_product_recommendations', ['response' => 'maybe']);
         $this->assertSame(0, $ask(['from' => '2026-12-22'])['totals']['recommendations']);
+    }
+
+    public function test_potential_dropshippers_and_the_update_report(): void
+    {
+        $never = User::where('name', 'Never Three')->firstOrFail();
+        $cooker = Product::where('name', 'Rice Cooker')->firstOrFail();
+        $test = $this->user('dropshipper', ['name' => 'Own Test']);
+        $campaign = fn (User $u, string $at, array $more = []) => ProductCampaignDropshipper::create($more + ['product_id' => $cooker->id, 'user_id' => $u->id, 'status' => 'invited', 'added_by' => $this->boss->id])
+            ->forceFill(['created_at' => $at])->save();
+        $campaign($this->seller, '2026-12-20 05:00:00', ['answer' => 'help', 'answered_at' => '2026-12-21 05:00:00']);
+        $campaign($never, '2026-11-01 05:00:00');
+        $campaign($test, '2026-12-20 05:00:00', ['answer' => 'running', 'answered_at' => '2026-12-21 05:00:00']);
+        $work = fn (User $u, array $more) => \App\Models\PotentialDropshipper::create($more + ['user_id' => $u->id, 'updated_by' => $this->boss->id]);
+        $work($test, ['status' => 'hidden']);
+        $work($this->quiet, ['status' => 'follow_up', 'follow_up_on' => '2026-12-23', 'contacted_at' => '2026-12-22 05:00:00', 'note' => 'Wants a fan']);
+        $work($never, ['status' => 'contacted', 'contacted_at' => '2026-12-22 06:00:00', 'marketing_invited_at' => '2026-12-22 06:00:00']);
+        DB::table('freelance_hires')->insert(['dropshipper_id' => $never->id, 'freelancer_id' => $this->boss->id, 'mode' => 'admin', 'skill' => 'ad_marketer',
+            'title' => 'Ad expert', 'brief' => 'x', 'status' => 'requested', 'created_at' => '2026-12-22 08:00:00', 'updated_at' => now()]);
+
+        $key = $this->keys()['access_token'];
+        $list = fn (array $input = []) => $this->tool($key, 'list_potential_dropshippers', $input);
+        $names = fn (array $input = []) => array_column($list($input)['people'], 'name');
+        $all = $list();
+        $this->assertSame('Quiet Two', $all['people'][0]['name']); // follow-up due comes first
+        $this->assertSame(['Wants a fan', true], [$all['people'][0]['our_work']['note'], $all['people'][0]['our_work']['follow_up_due']]);
+        $this->assertSame(3, $all['whole_list']['people']);
+        $this->assertSame(['to_invite' => 1, 'invited' => 0, 'ready_to_start' => 2, 'running' => 0], $all['whole_list']['steps']);
+        $this->assertEqualsCanonicalizing(['Seller One', 'Never Three'], $names(['step' => 'ready_to_start']));
+        $this->assertSame(['Never Three'], $names(['path' => 'professional_marketing']));
+        $this->assertSame(['Quiet Two'], $names(['follow_up_due' => true]));
+        $this->assertSame(['Own Test'], $names(['team_status' => 'hidden']));
+        $seller = $list(['dropshipper_id' => $this->seller->id])['people'][0];
+        $this->assertSame(['needs_help', '2026-12-21 11:00'], [$seller['campaign_products'][0]['answer'], $seller['campaign_products'][0]['answered_at']]);
+        // The same people as the admin page.
+        $this->assertSame(app(\App\Service\PotentialDropshipperService::class)->list()['people']->where('status', '!=', 'hidden')->pluck('id')->all(), array_column($all['people'], 'id'));
+
+        $report = $this->tool($key, 'potential_dropshippers_report');
+        $this->assertSame(['from' => '2026-12-17', 'to' => '2026-12-23'], $report['period']);
+        $this->assertSame(1, $report['now']['follow_up_due']);
+        $this->assertSame(['Quiet Two'], array_column($report['now']['follow_up_due_people'], 'name'));
+        $times = array_map(fn ($e) => $e['times'], $report['in_period']);
+        ksort($times);
+        // Two orders of the seller count, the cancelled one does not; the hidden test account shows nowhere.
+        $this->assertSame(['answered_campaign' => 1, 'asked_for_an_expert' => 1, 'contacted' => 1, 'invited_to_campaign' => 1, 'invited_to_professional_marketing' => 1, 'ordered_after_contact' => 2], $times);
+        $this->assertStringNotContainsString('Own Test', json_encode($report));
+        $this->assertSame('Rice Cooker', collect($report['updates'])->firstWhere('what', 'answered_campaign')['product']);
+        $this->assertSame($report['total_found'], count($report['updates']));
+        $this->assertSame(0, $this->tool($key, 'potential_dropshippers_report', ['from' => '2026-10-01', 'to' => '2026-10-02'])['total_found']);
+        $this->toolError($key, 'list_potential_dropshippers', ['step' => 'nope']);
     }
 
     public function test_products_money_and_carrybee(): void
