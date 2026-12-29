@@ -10,7 +10,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * Passive Income phase 1 — the seller team (referral) system.
  *
- *  - A dropshipper with 10 fully delivered orders becomes a verified seller and gets a seller code (RS-XXXXXX).
+ *  - Every active dropshipper has a seller code (RS-XXXXXX) to share from the first day (made when first shown).
+ *  - 10 fully delivered orders make them a verified seller. Team commission (phase 2) is for verified sellers.
+ *  - When an admin takes verification away, the code is blocked until an admin verifies them again.
  *  - A new dropshipper can sign up with that code; users.referred_by = the code owner (their upline).
  *  - The upline is set only at sign-up or by an admin (with a reason). Every change goes to seller_team_logs.
  *  - Team = 4 levels below a seller. Commission on the team's sales comes in phase 2.
@@ -34,13 +36,49 @@ class SellerTeamService
         return $u !== null && $u->seller_verified_at !== null && $u->seller_code !== null;
     }
 
+    /** An admin took verification away (and no admin gave it back): the code must not work. */
+    public function codeBlocked(User $u): bool
+    {
+        return $u->seller_verified_at === null
+            && DB::table('seller_team_logs')->where('user_id', $u->id)->whereIn('action', ['verified', 'unverified'])
+                ->orderByDesc('id')->value('action') === 'unverified';
+    }
+
+    /** Same rule for a list of users: the ids whose code is blocked. */
+    public function blockedIds(array $userIds): array
+    {
+        $last = DB::table('seller_team_logs')->whereIn('user_id', $userIds)->whereIn('action', ['verified', 'unverified'])
+            ->selectRaw('MAX(id) AS id')->groupBy('user_id')->pluck('id');
+
+        return DB::table('seller_team_logs')->whereIn('id', $last)->where('action', 'unverified')->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    /** The code this dropshipper can share now, made on first use. Null when not active or blocked by an admin. */
+    public function shareCode(User $user): ?string
+    {
+        if ($user->user_type !== 'dropshipper' || (int) $user->banned !== 0 || $this->codeBlocked($user)) {
+            return null;
+        }
+        if ($user->seller_code === null) {
+            DB::transaction(function () use ($user) {
+                $row = User::lockForUpdate()->findOrFail($user->id);
+                if ($row->seller_code === null) {
+                    $row->forceFill(['seller_code' => $this->newCode()])->save();
+                }
+            });
+            $user->refresh();
+        }
+
+        return $user->seller_code;
+    }
+
     /**
-     * Gives the seller code when the dropshipper has reached 10 delivered orders. Safe to call any time
+     * Makes a verified seller when the dropshipper has reached 10 delivered orders. Safe to call any time
      * (after a delivery, when the team page opens, from the backfill command). Returns true if newly verified.
      */
     public function checkVerification(User $user): bool
     {
-        if ($user->user_type !== 'dropshipper' || $this->isVerified($user)) {
+        if ($user->user_type !== 'dropshipper' || $this->isVerified($user) || $this->codeBlocked($user)) {
             return false;
         }
         if ($this->deliveredOrders($user->id) < self::ORDERS_TO_VERIFY) {
@@ -85,7 +123,7 @@ class SellerTeamService
         return $user;
     }
 
-    /** The verified, active seller behind a code (case and spaces ignored), or null. */
+    /** The active dropshipper behind a code (not blocked by an admin), case and spaces ignored, or null. */
     public function sellerForCode(?string $code): ?User
     {
         $code = strtoupper(preg_replace('/\s+/', '', (string) $code));
@@ -94,7 +132,7 @@ class SellerTeamService
         }
         $seller = User::where('seller_code', $code)->where('user_type', 'dropshipper')->where('banned', 0)->first();
 
-        return $this->isVerified($seller) ? $seller : null;
+        return $seller && !$this->codeBlocked($seller) ? $seller : null;
     }
 
     /** Link a newly registered dropshipper to the code owner. Throws \InvalidArgumentException with a user message. */

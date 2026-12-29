@@ -18,8 +18,8 @@ use Illuminate\Support\Facades\DB;
  * Admin:       GET  /admin/seller-team/sellers               → dropshippers with team size, filters
  *              GET  /admin/seller-team/users/{id}            → one dropshipper: uplines, team per level, change log
  *              PUT  /admin/seller-team/users/{id}/upline     → set / clear upline (reason required)
- *              POST /admin/seller-team/users/{id}/verify     → make verified seller (gives code)
- *              POST /admin/seller-team/users/{id}/unverify   → take verification away (reason required)
+ *              POST /admin/seller-team/users/{id}/verify     → make verified seller (unblocks the code)
+ *              POST /admin/seller-team/users/{id}/unverify   → take verification away and block the code (reason required)
  */
 class SellerTeamController extends Controller
 {
@@ -68,7 +68,8 @@ class SellerTeamController extends Controller
         return $this->ok('Seller team', [
             'verified' => $this->team->isVerified($me),
             'verified_at' => $me->seller_verified_at?->toIso8601String(),
-            'seller_code' => $this->team->isVerified($me) ? $me->seller_code : null,
+            'seller_code' => $this->team->shareCode($me), // every active dropshipper has one, verified or not
+            'code_blocked' => $this->team->codeBlocked($me),
             'delivered_orders' => $delivered,
             'orders_to_verify' => SellerTeamService::ORDERS_TO_VERIFY,
             'orders_left' => max(0, SellerTeamService::ORDERS_TO_VERIFY - $delivered),
@@ -128,12 +129,14 @@ class SellerTeamController extends Controller
             ['id', 'name', 'phone', 'email', 'banned', 'referred_by', 'seller_code', 'seller_verified_at', 'created_at']);
         $users = collect($page->items());
         $delivered = $this->deliveredCounts($users->pluck('id')->all());
+        $blocked = $this->team->blockedIds($users->pluck('id')->all());
         $uplines = User::whereIn('id', $users->pluck('referred_by')->filter()->unique())->get(['id', 'name', 'seller_code'])->keyBy('id');
 
         return $this->ok('Seller team — dropshippers', [
             'rows' => $users->map(fn (User $u) => [
                 'id' => $u->id, 'name' => $u->name, 'phone' => $u->phone, 'email' => $u->email, 'active' => (int) $u->banned === 0,
                 'verified' => $this->team->isVerified($u), 'seller_code' => $u->seller_code,
+                'code_blocked' => in_array($u->id, $blocked, true),
                 'delivered_orders' => (int) ($delivered[$u->id] ?? 0),
                 'direct_members' => (int) $u->direct_members,
                 'upline' => ($up = $uplines[$u->referred_by] ?? null) ? ['id' => $up->id, 'name' => $up->name, 'seller_code' => $up->seller_code] : null,
@@ -154,6 +157,7 @@ class SellerTeamController extends Controller
         if (!$u) {
             return $this->fail('Dropshipper not found', 404);
         }
+        $this->team->shareCode($u); // so the admin can always read the code out to them
         $ids = $this->team->teamIds($u->id);
         $all = collect($ids)->flatten()->all();
         $people = User::whereIn('id', $all)->get(['id', 'name', 'phone', 'referred_by', 'referred_at', 'banned', 'seller_code', 'seller_verified_at'])->keyBy('id');
@@ -165,6 +169,7 @@ class SellerTeamController extends Controller
             'user' => [
                 'id' => $u->id, 'name' => $u->name, 'phone' => $u->phone, 'active' => (int) $u->banned === 0,
                 'verified' => $this->team->isVerified($u), 'seller_code' => $u->seller_code,
+                'code_blocked' => $this->team->codeBlocked($u),
                 'verified_at' => $u->seller_verified_at?->toIso8601String(),
                 'delivered_orders' => (int) ($delivered[$u->id] ?? 0), 'orders_to_verify' => SellerTeamService::ORDERS_TO_VERIFY,
             ],

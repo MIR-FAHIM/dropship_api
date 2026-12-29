@@ -9,7 +9,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
-/** Passive Income phase 1: seller code after 10 delivered orders, sign-up with a code, 4-level team, admin tools. */
+/** Passive Income phase 1: a code to share from day one, verified after 10 delivered orders, sign-up with a code, 4-level team, admin tools. */
 class SellerTeamTest extends TestCase
 {
     use RefreshDatabase;
@@ -46,7 +46,7 @@ class SellerTeamTest extends TestCase
         ]);
     }
 
-    public function test_seller_code_comes_at_the_tenth_delivered_order_not_before(): void
+    public function test_code_is_there_from_the_start_and_verified_comes_at_the_tenth_delivered_order(): void
     {
         $u = $this->drop();
         $this->delivered($u, 9);
@@ -54,12 +54,14 @@ class SellerTeamTest extends TestCase
         $team = app(SellerTeamService::class);
 
         $this->assertFalse($team->checkVerification($u));
-        $this->getJson('/api/seller-team/summary', $this->h($u))->assertOk()
-            ->assertJsonPath('data.verified', false)->assertJsonPath('data.orders_left', 1)->assertJsonPath('data.seller_code', null);
+        $code = $this->getJson('/api/seller-team/summary', $this->h($u))->assertOk()
+            ->assertJsonPath('data.verified', false)->assertJsonPath('data.orders_left', 1)->json('data.seller_code');
+        $this->assertMatchesRegularExpression('/^RS-[A-Z2-9]{6}$/', $code);
+        $this->assertSame(0, DB::table('notifications')->where('send_to', $u->id)->count());
 
         $this->delivered($u, 1);
         $res = $this->getJson('/api/seller-team/summary', $this->h($u))->assertOk()->assertJsonPath('data.verified', true);
-        $this->assertMatchesRegularExpression('/^RS-[A-Z2-9]{6}$/', $res->json('data.seller_code'));
+        $this->assertSame($code, $res->json('data.seller_code')); // the same code stays
         $this->assertSame(1, DB::table('notifications')->where('send_to', $u->id)->where('module', 'seller_team')->count());
         $this->assertFalse($team->checkVerification($u->fresh())); // only once
     }
@@ -85,6 +87,47 @@ class SellerTeamTest extends TestCase
         $this->assertSame($before, User::count());
         // No code is fine.
         $this->register()->assertCreated();
+    }
+
+    public function test_a_new_dropshipper_without_orders_can_bring_someone_in(): void
+    {
+        $u = $this->drop(['name' => 'Karim Khan', 'phone' => '01788888888']);
+        $code = $this->getJson('/api/seller-team/summary', $this->h($u))->assertOk()->json('data.seller_code');
+        $this->assertSame($code, $this->getJson('/api/seller-team/summary', $this->h($u))->json('data.seller_code'));
+
+        $this->getJson("/api/seller-team/code/{$code}")->assertJsonPath('data.valid', true);
+        $this->register(['seller_code' => $code])->assertCreated();
+        $new = User::latest('id')->first();
+        $this->assertSame($u->id, $new->referred_by);
+        $this->getJson('/api/seller-team/summary', $this->h($u))->assertJsonPath('data.team_size', 1)->assertJsonPath('data.verified', false);
+
+        // Not active: no code is made. An admin has no code either.
+        $off = $this->drop();
+        $off->forceFill(['banned' => 1])->save();
+        $this->assertNull(app(SellerTeamService::class)->shareCode($off));
+        $this->assertNull(app(SellerTeamService::class)->shareCode(User::factory()->create(['user_type' => 'admin', 'banned' => 0])));
+    }
+
+    public function test_a_code_blocked_by_an_admin_stays_blocked_until_an_admin_gives_it_back(): void
+    {
+        $seller = $this->seller();
+        $this->delivered($seller, 12);
+        $admin = User::factory()->create(['user_type' => 'admin', 'banned' => 0]);
+        $this->postJson("/api/admin/seller-team/users/{$seller->id}/unverify", ['reason' => 'fake orders'], $this->h($admin))
+            ->assertOk()->assertJsonPath('data.user.code_blocked', true);
+        $other = $this->drop();
+        app(SellerTeamService::class)->shareCode($other);
+        $rows = collect($this->getJson('/api/admin/seller-team/sellers', $this->h($admin))->assertOk()->json('data.rows'))->pluck('code_blocked', 'id');
+        $this->assertTrue($rows[$seller->id]);
+        $this->assertFalse($rows[$other->id]);
+
+        // Opening the page (12 deliveries) must not switch it on again.
+        $this->getJson('/api/seller-team/summary', $this->h($seller))->assertOk()
+            ->assertJsonPath('data.verified', false)->assertJsonPath('data.code_blocked', true)->assertJsonPath('data.seller_code', null);
+        $this->getJson("/api/seller-team/code/{$seller->seller_code}")->assertJsonPath('data.valid', false);
+
+        $this->postJson("/api/admin/seller-team/users/{$seller->id}/verify", [], $this->h($admin))->assertOk()->assertJsonPath('data.user.code_blocked', false);
+        $this->getJson("/api/seller-team/code/{$seller->seller_code}")->assertJsonPath('data.valid', true);
     }
 
     public function test_code_of_an_unverified_or_banned_seller_does_not_work(): void

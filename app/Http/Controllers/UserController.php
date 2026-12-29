@@ -129,7 +129,7 @@ class UserController extends Controller
                 'seller_code' => ['nullable', 'string', 'max:20'],
             ]);
 
-            // Passive Income: optional seller code → join that verified seller's team. Checked before
+            // Passive Income: optional seller code → join that dropshipper's team. Checked before
             // the account is created, so a wrong code never leaves a half-made account behind.
             $team = app(\App\Service\SellerTeamService::class);
             $upline = null;

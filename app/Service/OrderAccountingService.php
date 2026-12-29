@@ -371,7 +371,7 @@ class OrderAccountingService
             app(\App\Service\MarketerCommissionService::class)
                 ->earnForOrder($lockedOrder, (float) $totalPlatformProductMargin, (float) $platformShippingMargin);
 
-            // 7c. Passive Income: 10 delivered orders → verified seller with a seller code.
+            // 7c. Passive Income: 10 delivered orders → verified seller.
             if ($seller = \App\Models\User::find($lockedOrder->user_id)) {
                 app(\App\Service\SellerTeamService::class)->checkVerification($seller);
             }
