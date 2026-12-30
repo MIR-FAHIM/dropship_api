@@ -100,6 +100,23 @@ class MarketingSourceService
     }
 
     /**
+     * Everyone who registered before counting started gets "website". They stay recognisable: no
+     * link_channel and no heard_from. Later sign-ups without a source (mobile app) are left as not known.
+     */
+    public function tagOldDropshippers(): int
+    {
+        $started = DB::table('marketing_visits')->min('created_at') ?? now()->toDateTimeString();
+
+        return DB::table('user_sources')->insertUsing(
+            ['user_id', 'channel', 'created_at'],
+            DB::table('users as u')->where('u.user_type', 'dropshipper')
+                ->where(fn ($q) => $q->where('u.created_at', '<', $started)->orWhereNull('u.created_at'))
+                ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('user_sources as s')->whereColumn('s.user_id', 'u.id'))
+                ->select('u.id')->selectRaw('?, ?', ['website', now()->toDateTimeString()])
+        );
+    }
+
+    /**
      * Visitors of the period, and the dropshippers who registered in it with what they did since then.
      * Days are Dhaka days, both included.
      */
@@ -132,6 +149,8 @@ class MarketingSourceService
             'visitors' => $visits->pluck('visitor')->unique()->count(),
             'registered' => $people->count(),
             'by_answer' => $people->filter(fn ($p) => $p->heard_from && $p->channel === $p->heard_from && $p->link_channel !== $p->channel)->count(),
+            // tagged as website afterwards (tagOldDropshippers), so no visit was ever counted for them
+            'before_tracking' => $people->filter(fn ($p) => $p->channel === 'website' && !$p->link_channel && !$p->heard_from)->count(),
             'active' => $people->where('banned', 0)->count(),
             'take_care' => $people->whereNotNull('form_submitted_at')->count(),
             'ordered' => $people->filter(fn ($p) => $p->orders > 0)->count(),

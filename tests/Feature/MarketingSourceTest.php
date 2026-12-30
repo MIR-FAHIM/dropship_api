@@ -66,6 +66,27 @@ class MarketingSourceTest extends TestCase
         $this->assertNull(DB::table('user_sources')->where('user_id', $odd->id)->value('visited_at'));
     }
 
+    public function test_old_dropshippers_are_tagged_as_website_and_later_ones_are_not_touched(): void
+    {
+        $user = fn ($type, $at) => User::factory()->create(['user_type' => $type, 'created_at' => $at]);
+        $old = $user('dropshipper', now()->subDays(10));
+        $vendor = $user('vendor', now()->subDays(10));
+        $this->visit('visitor-1111', 'fb_post');
+        $known = $this->register(['source' => ['channel' => 'fb_post']]);
+        $app = $user('dropshipper', now()->addMinute());
+
+        $service = app(\App\Service\MarketingSourceService::class);
+        $this->assertSame([1, 0], [$service->tagOldDropshippers(), $service->tagOldDropshippers()]);
+        $this->assertSame('website', DB::table('user_sources')->where('user_id', $old->id)->value('channel'));
+        $this->assertSame('fb_post', DB::table('user_sources')->where('user_id', $known->id)->value('channel'));
+        $this->assertSame(0, DB::table('user_sources')->whereIn('user_id', [$vendor->id, $app->id])->count());
+
+        $today = now('Asia/Dhaka');
+        $by = collect($service->report($today->copy()->subDays(20)->toDateString(), $today->copy()->addDay()->toDateString())['channels'])->keyBy('channel');
+        $this->assertSame([1, 1], [$by['website']['registered'], $by['website']['before_tracking']]);
+        $this->assertSame([1, 0], [$by['fb_post']['registered'], $by['fb_post']['before_tracking']]);
+    }
+
     public function test_report_follows_people_from_visit_to_delivered_order(): void
     {
         $this->visit('visitor-1111', 'fb_post', ['campaign' => 'a']);
