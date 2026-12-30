@@ -30,6 +30,8 @@ class ActivityLog extends Model
 
     /** Actions the public /activity/track endpoint accepts. */
     public const TRACKABLE = [self::CONTACT_CLICK, self::TAKE_CARE_LINK, self::SITE_VISIT, self::PANEL_PAGE];
+    /** A visit with its marketing channel. Kept in marketing_visits, not in this table. */
+    public const CHANNEL_VISIT = 'channel_visit';
     public const CONTACT_CHANNELS = ['whatsapp', 'call', 'email', 'contact_form', 'messenger'];
 
     public $timestamps = false;

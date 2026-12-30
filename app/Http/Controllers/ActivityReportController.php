@@ -6,6 +6,7 @@ use App\Models\ActivityLog;
 use App\Service\ActivityPoints;
 use App\Service\ActivityReportService;
 use App\Service\ApiTokenService;
+use App\Service\MarketingSourceService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\Rule;
@@ -86,6 +87,7 @@ class ActivityReportController extends Controller
     /**
      * POST /activity/track  {action: contact_click, channel: whatsapp|call|email|contact_form|messenger, page?}
      *                       {action: site_visit, visitor, page}   guest opened the website, once per day
+     *                       {action: channel_visit, visitor, channel, campaign?, page?, referrer?}  guest, per marketing channel
      *                       {action: panel_page, page}            marketer / supplier panel, login needed
      *                       {action: take_care_link, step: ActivityLog::TAKE_CARE_STEPS, visitor, guest?}
      * Public (guests can click "contact us" too); the user is taken from the
@@ -101,6 +103,9 @@ class ActivityReportController extends Controller
             }
             if ($action === ActivityLog::SITE_VISIT) {
                 return $this->trackSiteVisit($request);
+            }
+            if ($action === ActivityLog::CHANNEL_VISIT) {
+                return $this->trackChannelVisit($request);
             }
             if ($action === ActivityLog::PANEL_PAGE) {
                 $user = ApiTokenService::resolveUser($request->bearerToken());
@@ -132,11 +137,31 @@ class ActivityReportController extends Controller
         if (!is_string($visitor) || !preg_match('/^[A-Za-z0-9-]{8,40}$/', $visitor)) {
             return response()->json(['status' => 'failed', 'message' => 'Unknown activity', 'errors' => null], 422);
         }
-        $isBot = preg_match('/bot|crawl|spider|slurp|headless|lighthouse|preview|externalhit|monitor/i', (string) $request->userAgent());
+        $isBot = $this->isBot($request);
         $today = now(ActivityReportService::TZ);
         if (!$isBot && !ApiTokenService::resolveUser($request->bearerToken())
             && Cache::add('site_visit:'.$today->toDateString().":{$visitor}", 1, $today->copy()->endOfDay())) {
             ActivityLog::record(ActivityLog::SITE_VISIT, null, $request, $this->pagePath($request), ['visitor' => $visitor]);
+        }
+
+        return response()->noContent();
+    }
+
+    private function isBot(Request $request): bool
+    {
+        return preg_match('/bot|crawl|spider|slurp|headless|lighthouse|preview|externalhit|monitor/i', (string) $request->userAgent()) === 1;
+    }
+
+    /** Someone without a login, with the channel they came through (report: MarketingSourceService). */
+    private function trackChannelVisit(Request $request)
+    {
+        $visitor = $request->input('visitor');
+        $channel = MarketingSourceService::channel($request->input('channel'));
+        if (!$channel || !MarketingSourceService::isVisitor($visitor)) {
+            return response()->json(['status' => 'failed', 'message' => 'Unknown activity', 'errors' => null], 422);
+        }
+        if (!$this->isBot($request) && !ApiTokenService::resolveUser($request->bearerToken())) {
+            app(MarketingSourceService::class)->recordVisit($visitor, $channel, $request->only(['campaign', 'page', 'referrer']));
         }
 
         return response()->noContent();
@@ -160,7 +185,11 @@ class ActivityReportController extends Controller
         }
 
         $user = ApiTokenService::resolveUser($request->bearerToken());
-        ActivityLog::record(ActivityLog::TAKE_CARE_LINK, $user, $request, $step, ['visitor' => $visitor, 'guest' => $request->boolean('guest')]);
+        ActivityLog::record(ActivityLog::TAKE_CARE_LINK, $user, $request, $step, array_filter([
+            'visitor' => $visitor,
+            'guest' => $request->boolean('guest'),
+            'channel' => MarketingSourceService::channel($request->input('channel')),
+        ], fn ($v) => $v !== null));
 
         return response()->noContent();
     }

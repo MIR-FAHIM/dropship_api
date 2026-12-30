@@ -328,6 +328,9 @@ Route::prefix('nursing')->middleware('admin')->group(function () {
     Route::put('/{id}/answers', [\App\Http\Controllers\NursingController::class, 'answers'])->whereNumber('id');
 });
 
+// Marketing channels (admin): visitors, new dropshippers and orders per channel
+Route::get('/marketing-sources/report', [\App\Http\Controllers\MarketingSourceController::class, 'report'])->middleware('admin');
+
 // Potential dropshippers (admin): scored by their last 14 days, and what the team did with them
 Route::prefix('potential-dropshippers')->middleware('admin')->group(function () {
     Route::get('/', [\App\Http\Controllers\PotentialDropshipperController::class, 'index']);

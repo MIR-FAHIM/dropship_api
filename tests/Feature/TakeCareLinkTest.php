@@ -79,9 +79,9 @@ class TakeCareLinkTest extends TestCase
 
         $admin = $this->account(['user_type' => 'admin', 'role' => 'admin', 'phone' => '01799999999']);
         $this->getJson('/api/nursing/funnel', ['Authorization' => 'Bearer ' . ApiTokenService::create($admin, ['basic'])['plain']])->assertOk()
-            ->assertJsonPath('data.link', [
+            ->assertJsonPath('data.link', ($all = [
                 'opened' => 3, 'opened_logged_out' => 2, 'logged_in' => 2, 'logged_in_after_login_page' => 1,
                 'already_submitted' => 1, 'form_started' => 1, 'submitted' => 1,
-            ]);
+            ]) + ['by_channel' => [['channel' => 'whatsapp'] + $all]]);
     }
 }

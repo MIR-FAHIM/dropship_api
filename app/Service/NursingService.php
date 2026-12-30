@@ -684,7 +684,8 @@ class NursingService
                     return;
                 }
                 if ($row->subject === 'opened' && !isset($visitors[$id]) && $row->created_at->lte($to)) {
-                    $visitors[$id] = ['guest' => (bool) ($row->meta['guest'] ?? false), 'steps' => []];
+                    // Before channels were tracked, the link was only sent on WhatsApp.
+                    $visitors[$id] = ['guest' => (bool) ($row->meta['guest'] ?? false), 'channel' => $row->meta['channel'] ?? 'whatsapp', 'steps' => []];
                 }
                 if (isset($visitors[$id])) {
                     $visitors[$id]['steps'][$row->subject] = true;
@@ -695,16 +696,17 @@ class NursingService
         $reached = fn ($set, array $steps) => $set->filter(fn ($v) => array_intersect($steps, array_keys($v['steps'])) !== [])->count();
         // A later step proves the earlier ones, even if that one message was lost.
         $inside = ['logged_in', 'form_started', 'submitted', 'already_submitted'];
-        $guests = $all->where('guest', true);
-
-        return [
-            'opened' => $all->count(),
-            'opened_logged_out' => $guests->count(),
-            'logged_in' => $reached($all, $inside),
-            'logged_in_after_login_page' => $reached($guests, $inside),
-            'already_submitted' => $reached($all, ['already_submitted']),
-            'form_started' => $reached($all, ['form_started', 'submitted']),
-            'submitted' => $reached($all, ['submitted']),
+        $count = fn ($set) => [
+            'opened' => $set->count(),
+            'opened_logged_out' => $set->where('guest', true)->count(),
+            'logged_in' => $reached($set, $inside),
+            'logged_in_after_login_page' => $reached($set->where('guest', true), $inside),
+            'already_submitted' => $reached($set, ['already_submitted']),
+            'form_started' => $reached($set, ['form_started', 'submitted']),
+            'submitted' => $reached($set, ['submitted']),
         ];
+
+        return $count($all) + ['by_channel' => $all->groupBy('channel')
+            ->map(fn ($set, $channel) => ['channel' => $channel] + $count($set))->sortByDesc('opened')->values()->all()];
     }
 }

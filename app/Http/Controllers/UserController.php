@@ -179,6 +179,8 @@ class UserController extends Controller
             if ($upline) {
                 $team->joinWithCode($user, $upline->seller_code);
             }
+            // Which marketing channel they came through. Not validated: a wrong value is only ignored.
+            app(\App\Service\MarketingSourceService::class)->recordRegistration($user, $request->input('source'), $request->input('heard_from'), (bool) $upline);
 
             $created = ApiTokenService::create($user, ['basic'], 30, 'dropshipper-register-token');
 
