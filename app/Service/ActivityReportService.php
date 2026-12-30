@@ -35,6 +35,9 @@ class ActivityReportService
         'experts.hire_request', 'hires.message_send', 'sourcing.submit', 'campaign.answer', 'takecare.submit', 'partnership.accept',
     ];
 
+    /** These lines carry the account that gained something, not a person who was busy at that moment. */
+    private const NOT_DONE_BY_USER = ['went_quiet', 'landing_page_orders', 'team_joins'];
+
     private array $tableExists = [];
 
     public function __construct(private ActivityPoints $points)
@@ -140,16 +143,18 @@ class ActivityReportService
         ];
     }
 
-    public function report(string $period, ?string $date = null): array
+    /** With $hour (0-23, only for a day) the lines hold just that hour of the day. */
+    public function report(string $period, ?string $date = null, ?int $hour = null): array
     {
         $range = $this->range($period, $date);
+        $hour = $period === 'day' ? $hour : null;
         $lines = [];
         $each = $this->points->refresh()->all();
 
         foreach ($this->definitions() as $key => $def) {
             $line = ['key' => $key, 'section' => $def['section'], 'measure' => $def['measure'], 'events' => 0, 'users' => 0, 'by_type' => []];
 
-            $base = $this->rows($key, $range['from'], $range['to']);
+            $base = $this->rows($key, $range['from'], $range['to'], $hour);
             if ($base) {
                 $typeExpr = $this->typeExpression();
                 // The type is worked out in the inner query: strict MySQL refuses to group by the long expression itself.
@@ -171,12 +176,17 @@ class ActivityReportService
             }
 
             $points = $each[$key] ?? 0;
-            $counted = $line['events'] && $points ? array_sum(array_column($this->countedPerDay($key, $range['from'], $range['to']), 'counted')) : 0;
+            $counted = match (true) {
+                !$line['events'] || !$points => 0,
+                $hour !== null => $this->countedPerHour($key, $range['from'], $range['to'])[$hour]['counted'] ?? 0,
+                default => array_sum(array_column($this->countedPerDay($key, $range['from'], $range['to']), 'counted')),
+            };
             $lines[] = $line + ['points_each' => $points, 'daily_limit' => $this->points->dailyLimit($key), 'points' => $counted * $points];
         }
 
         return [
             'period' => $range['period'],
+            'hour' => $hour,
             'timezone' => self::TZ,
             'from' => $range['from']->toIso8601String(),
             'to' => $range['to']->toIso8601String(),
@@ -236,6 +246,48 @@ class ActivityReportService
         ];
     }
 
+    /**
+     * One Dhaka day split into its 24 hours. Points and events add up to the day's totals: a daily
+     * limit is used up from the first hour on. People and points are without our own team.
+     */
+    public function hoursOfDay(?string $date = null): array
+    {
+        ['from' => $from, 'to' => $to] = $this->range('day', $date);
+        $hours = array_map(fn ($h) => ['hour' => $h, 'points' => 0, 'people' => [], 'orders' => 0, 'registrations' => 0, 'events' => [], 'activities' => []], range(0, 23));
+
+        $each = $this->points->refresh()->all();
+        foreach (array_keys($this->definitions()) as $key) {
+            foreach ($this->countedPerHour($key, $from, $to) as $h => $row) {
+                $hours[$h]['events'][$key] = $row['events'];
+                if ($points = $row['counted'] * ($each[$key] ?? 0)) {
+                    $hours[$h]['points'] += $points;
+                    $hours[$h]['activities'][$key] = $points;
+                }
+                if (!in_array($key, self::NOT_DONE_BY_USER, true)) {
+                    $hours[$h]['people'] += $row['people'];
+                }
+            }
+        }
+
+        $now = now(self::TZ);
+
+        return [
+            'timezone' => self::TZ,
+            'day' => $from->toDateString(),
+            // The hour that is running now, when the day is today; later hours have not happened yet.
+            'current_hour' => $from->isSameDay($now) ? $now->hour : null,
+            // Panel buttons of old days are only kept as one number per day, so they have no hour.
+            'panel_without_hour' => $this->panelIsSummary($from),
+            'hours' => array_map(fn ($h) => [
+                'people' => count($h['people']),
+                'orders' => $h['events']['orders_placed'] ?? 0,
+                'registrations' => $h['events']['registrations'] ?? 0,
+                'events' => (object) $h['events'],
+                'activities' => (object) $h['activities'],
+            ] + $h, $hours),
+        ];
+    }
+
     /** The points table of the report page: every activity with its points and daily limit. */
     public function pointsTable(): array
     {
@@ -275,13 +327,55 @@ class ActivityReportService
     }
 
     /**
+     * One activity per hour of one Dhaka day. events = everyone; counted (for points) and people =
+     * without our own team, with the daily limit used up in the order of the day.
+     *
+     * @return array<int, array{events:int, counted:int, people:array<int, true>}>
+     */
+    private function countedPerHour(string $key, Carbon $from, Carbon $to): array
+    {
+        $rows = $this->rows($key, $from, $to, timedOnly: true);
+        if (!$rows) {
+            return [];
+        }
+        $hour = $this->isSqlite() ? "CAST(strftime('%H', b.at, '+6 hours') AS INTEGER)" : 'HOUR(DATE_ADD(b.at, INTERVAL 6 HOUR))';
+        $found = DB::query()
+            ->fromSub(DB::query()->fromSub($rows, 'b')->selectRaw("{$hour} as h, b.uid, SUM(b.n) as n")->groupByRaw('h, b.uid'), 'x')
+            ->leftJoin('users as u', 'u.id', '=', 'x.uid')
+            ->selectRaw('x.h, x.uid, x.n, CASE WHEN '.$this->staffSql().' THEN 1 ELSE 0 END as staff')
+            ->orderBy('x.h')->get();
+
+        $limit = $this->points->dailyLimit($key);
+        $guestLimit = ActivityPoints::GUEST_LIMITS[$key] ?? null;
+        $used = $hours = [];
+        foreach ($found as $row) {
+            $h = (int) $row->h;
+            $hours[$h] ??= ['events' => 0, 'counted' => 0, 'people' => []];
+            $hours[$h]['events'] += (int) $row->n;
+            if ($row->staff) {
+                continue;
+            }
+            $who = $row->uid ?? 'guest';
+            $max = $row->uid === null ? $guestLimit : $limit;
+            $before = $used[$who] ?? 0;
+            $used[$who] = $max === null ? $before + (int) $row->n : min($max, $before + (int) $row->n);
+            $hours[$h]['counted'] += $used[$who] - $before;
+            if ($row->uid !== null) {
+                $hours[$h]['people'][(int) $row->uid] = true;
+            }
+        }
+
+        return $hours;
+    }
+
+    /**
      * Who did one activity in the period: one row per user (or per failed
      * identifier for unknown accounts), busiest first.
      */
-    public function people(string $key, string $period, ?string $date = null, ?string $userType = null, int $limit = 200): array
+    public function people(string $key, string $period, ?string $date = null, ?string $userType = null, int $limit = 200, ?int $hour = null): array
     {
         $range = $this->range($period, $date);
-        $base = $this->rows($key, $range['from'], $range['to']);
+        $base = $this->rows($key, $range['from'], $range['to'], $period === 'day' ? $hour : null);
         if (!$base) {
             return ['key' => $key, 'rows' => [], 'truncated' => false];
         }
@@ -322,12 +416,22 @@ class ActivityReportService
         ];
     }
 
-    /** Everything of one activity as uid, detail, at, n (n = how many times this row stands for), or null when nothing can be read. */
-    private function rows(string $key, Carbon $from, Carbon $to): ?Builder
+    /** Everything of one activity as uid, detail, at, n (n = how many times this row stands for), or null when nothing can be read.
+     *  $hour keeps one hour of the day $from; $timedOnly leaves out what has no hour. */
+    private function rows(string $key, Carbon $from, Carbon $to, ?int $hour = null, bool $timedOnly = false): ?Builder
     {
+        if ($hour !== null) {
+            $start = $from->copy()->startOfDay()->addHours($hour)->utc();
+            $day = $this->rows($key, $from, $to, timedOnly: true);
+
+            // Taken from the whole day, so "once per day" lines stay in the hour they first happened.
+            return $day ? DB::query()->fromSub($day, 'd')->selectRaw('d.uid, d.detail, d.at, d.n')
+                ->where('d.at', '>=', $start->toDateTimeString())->where('d.at', '<', $start->copy()->addHour()->toDateTimeString()) : null;
+        }
+
         $table = $this->source($key, $from, $to);
         $table = $table ? DB::query()->fromSub($table, 't')->selectRaw('t.uid, t.detail, t.at, 1 as n') : null;
-        $panel = $this->panelRows($key, $from, $to);
+        $panel = $timedOnly && $this->panelIsSummary($from) ? null : $this->panelRows($key, $from, $to);
 
         return $table && $panel ? $table->unionAll($panel) : ($table ?? $panel);
     }
@@ -347,6 +451,12 @@ class ActivityReportService
         return array_values(array_diff(array_keys(ActivityEventCatalog::TYPES), $used));
     }
 
+    /** Single panel events are deleted after a while; then only the number per day is left. */
+    private function panelIsSummary(Carbon $from): bool
+    {
+        return !$from->gt(now()->subDays(ActivityEventService::RAW_DAYS));
+    }
+
     /** Panel buttons: single rows while they are kept, daily summaries for older days. */
     private function panelRows(string $key, Carbon $from, Carbon $to): ?Builder
     {
@@ -354,7 +464,7 @@ class ActivityReportService
         if (!$codes || !$this->hasTable('activity_events')) {
             return null;
         }
-        if ($from->gt(now()->subDays(ActivityEventService::RAW_DAYS))) {
+        if (!$this->panelIsSummary($from)) {
             return DB::table('activity_events as e')->join('activity_event_types as t', 't.id', '=', 'e.event_type_id')
                 ->whereIn('t.code', $codes)
                 ->whereBetween('e.created_at', [$from->copy()->utc(), $to->copy()->utc()])

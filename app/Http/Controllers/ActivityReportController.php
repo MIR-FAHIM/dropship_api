@@ -17,18 +17,34 @@ class ActivityReportController extends Controller
     {
     }
 
-    /** GET /reports/activity?period=day|week|month&date=YYYY-MM-DD */
+    /** GET /reports/activity?period=day|week|month&date=YYYY-MM-DD&hour=0-23 (hour: only with period=day) */
     public function index(Request $request)
     {
         $data = $request->validate([
             'period' => ['nullable', Rule::in(ActivityReportService::PERIODS)],
             'date' => ['nullable', 'date_format:Y-m-d'],
+            'hour' => ['nullable', 'integer', 'between:0,23'],
         ]);
 
         return response()->json([
             'status' => 'success',
             'message' => 'Activity report',
-            'data' => $this->service->report($data['period'] ?? 'day', $data['date'] ?? null),
+            'data' => $this->service->report($data['period'] ?? 'day', $data['date'] ?? null, isset($data['hour']) ? (int) $data['hour'] : null),
+        ]);
+    }
+
+    /** GET /reports/activity/hours?date=YYYY-MM-DD : one day split into its 24 hours */
+    public function hours(Request $request, ActivityPoints $points)
+    {
+        $data = $request->validate(['date' => ['nullable', 'date_format:Y-m-d']]);
+        $date = $data['date'] ?? now(ActivityReportService::TZ)->toDateString();
+        // About one query per activity: kept for a minute; other points = another key.
+        $key = 'activity_hours:'.md5(json_encode([$date, $points->refresh()->all()]));
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Activity per hour',
+            'data' => Cache::remember($key, 60, fn () => $this->service->hoursOfDay($date)),
         ]);
     }
 
@@ -64,7 +80,7 @@ class ActivityReportController extends Controller
         return response()->json(['status' => 'success', 'message' => 'Points saved', 'data' => $points->save($data['points'], $admin?->id)]);
     }
 
-    /** GET /reports/activity/{key}/users?period=&date=&user_type= */
+    /** GET /reports/activity/{key}/users?period=&date=&hour=&user_type= */
     public function people(Request $request, string $key)
     {
         if (!array_key_exists($key, $this->service->definitions())) {
@@ -74,13 +90,15 @@ class ActivityReportController extends Controller
         $data = $request->validate([
             'period' => ['nullable', Rule::in(ActivityReportService::PERIODS)],
             'date' => ['nullable', 'date_format:Y-m-d'],
+            'hour' => ['nullable', 'integer', 'between:0,23'],
             'user_type' => ['nullable', Rule::in(ActivityReportService::USER_TYPES)],
         ]);
 
         return response()->json([
             'status' => 'success',
             'message' => 'Activity users',
-            'data' => $this->service->people($key, $data['period'] ?? 'day', $data['date'] ?? null, $data['user_type'] ?? null),
+            'data' => $this->service->people($key, $data['period'] ?? 'day', $data['date'] ?? null, $data['user_type'] ?? null,
+                hour: isset($data['hour']) ? (int) $data['hour'] : null),
         ]);
     }
 

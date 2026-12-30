@@ -67,6 +67,49 @@ class ActivityPointsTest extends TestCase
             ->map(fn ($d) => ['activities' => (array) $d['activities']] + $d)->keyBy('day')->all();
     }
 
+    public function test_a_day_is_split_into_hours_that_add_up_to_the_day(): void
+    {
+        $this->clicks($this->seller, 20, '2026-12-07 18:10:00');               // 00:10 in Dhaka: first hour of 8 Dec
+        $this->clicks($this->seller, 20, '2026-12-08 03:59:59');               // 09:59, only 10 more count (limit 30)
+        $this->clicks($this->admin, 4, '2026-12-08 04:00:00');                 // 10:00, our own team
+        $this->clicks($this->seller, 1, '2026-12-07 17:59:59');                // still 7 Dec
+        $this->order($this->seller, '2026-12-08 04:30:00', 'H-1');             // 10:30
+
+        $service = app(ActivityReportService::class);
+        $data = $service->hoursOfDay('2026-12-08');
+        $h = $data['hours'];
+        $this->assertCount(24, $h);
+        $this->assertSame([12, false], [$data['current_hour'], $data['panel_without_hour']]);
+        $this->assertSame([20, 10, 5], [$h[0]['points'], $h[9]['points'], $h[10]['points']]);
+        $this->assertSame([1, 1, 1, 1, 0], [$h[0]['people'], $h[9]['people'], $h[10]['people'], $h[10]['orders'], $h[11]['people']]);
+        $this->assertSame(4, $h[10]['events']->product_clicks);
+
+        // The same totals as the day itself, in points and in every line.
+        $day = $service->report('day', '2026-12-08');
+        $this->assertSame($day['points'], array_sum(array_column($h, 'points')));
+        $this->assertSame($this->days('2026-12-08', '2026-12-08')['2026-12-08']['points'], $day['points']);
+        foreach ($day['lines'] as $line) {
+            $this->assertSame($line['events'], array_sum(array_map(fn ($x) => $x['events']->{$line['key']} ?? 0, $h)), $line['key']);
+        }
+
+        // One hour opened: its lines, its points and who did it.
+        $res = $this->as($this->admin)->getJson('/api/reports/activity?date=2026-12-08&hour=9')->assertOk()->assertJsonPath('data.hour', 9);
+        $line = collect($res->json('data.lines'))->firstWhere('key', 'product_clicks');
+        $this->assertSame([20, 10], [$line['events'], $line['points']]);
+        $rows = $this->getJson('/api/reports/activity/product_clicks/users?date=2026-12-08&hour=10')->assertOk()->json('data.rows');
+        $this->assertSame([[$this->admin->id, 4]], array_map(fn ($r) => [$r['user_id'], $r['times']], $rows));
+        $this->getJson('/api/reports/activity/hours?date=2026-12-08')->assertOk()->assertJsonPath('data.hours.9.points', 10);
+        $this->getJson('/api/reports/activity?hour=24')->assertStatus(422);
+        $this->as($this->seller)->getJson('/api/reports/activity/hours')->assertStatus(403);
+    }
+
+    public function test_panel_buttons_of_old_days_are_not_put_into_a_wrong_hour(): void
+    {
+        $data = app(ActivityReportService::class)->hoursOfDay('2026-08-01');
+        $this->assertSame([null, true], [$data['current_hour'], $data['panel_without_hour']]);
+        $this->assertSame(0, array_sum(array_column($data['hours'], 'points')));
+    }
+
     public function test_every_day_gets_its_total_and_the_team_gives_no_points(): void
     {
         $this->clicks($this->seller, 3);

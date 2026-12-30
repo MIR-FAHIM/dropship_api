@@ -707,6 +707,7 @@ Route::prefix('reports')->group(function () {
     Route::get('/checkout-attempts', [\App\Http\Controllers\CheckoutAttemptController::class, 'index'])->middleware('admin:orders');
     // Activity report: what users did today / this week / this month, and who did it
     Route::get('/activity', [\App\Http\Controllers\ActivityReportController::class, 'index'])->middleware('admin');
+    Route::get('/activity/hours', [\App\Http\Controllers\ActivityReportController::class, 'hours'])->middleware('admin');
     // Points per day (which day was better); only full admins change how many points an activity gives
     Route::get('/activity/points', [\App\Http\Controllers\ActivityReportController::class, 'points'])->middleware('admin');
     Route::put('/activity/points', [\App\Http\Controllers\ActivityReportController::class, 'savePoints'])->middleware('admin:accounts');
