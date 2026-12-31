@@ -52,11 +52,15 @@ class AutoApprovalTest extends TestCase
 
     private function applyMarketer(string $email = 'partner@example.com')
     {
-        return $this->postJson('/api/partner/apply', [
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $nid = fn () => \Illuminate\Http\UploadedFile::fake()->create('nid.pdf', 20, 'application/pdf');
+
+        return $this->post('/api/partner/apply', [
             'name' => 'Partner', 'email' => $email, 'password' => 'secret123', 'whatsapp' => '+880 1711-000000',
             'facebook_page' => 'https://facebook.com/p', 'ad_spend_usd' => 100, 'campaigns_run' => 3,
             'niche' => MarketerProfile::NICHES[0], 'campaign_type' => MarketerProfile::CAMPAIGN_TYPES[0],
-        ]);
+            'nid_front' => $nid(), 'nid_back' => $nid(),
+        ], ['Accept' => 'application/json']);
     }
 
     private function login(string $email)

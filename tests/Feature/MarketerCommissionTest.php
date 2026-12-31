@@ -278,7 +278,8 @@ class MarketerCommissionTest extends TestCase
             ->assertCreated()->assertJsonPath('data.account_no', '01711000000')->assertJsonPath('data.method_label', 'bKash')->json('data');
         $this->postJson('/api/marketer/payment-accounts', ['method' => 'bkash', 'account_no' => '01711000000'], $h)->assertUnprocessable(); // duplicate
         $this->postJson('/api/marketer/payment-accounts', ['method' => 'bank_transfer', 'account_no' => '1234567890'], $h)->assertUnprocessable(); // bank name needed
-        $this->postJson('/api/marketer/payment-accounts', ['method' => 'bank_transfer', 'account_no' => '1234567890', 'bank_name' => 'City Bank'], $h)->assertCreated();
+        $this->postJson('/api/marketer/payment-accounts', ['method' => 'bank_transfer', 'account_no' => '1234567890', 'bank_name' => 'City Bank'], $h)->assertUnprocessable(); // holder, branch and routing number too
+        $this->postJson('/api/marketer/payment-accounts', ['method' => 'bank_transfer', 'account_no' => '1234567890', 'bank_name' => 'City Bank', 'acc_name' => 'Tanvir Ahmed', 'branch' => 'Gulshan', 'route' => '225261725'], $h)->assertCreated();
 
         $this->assertCount(2, $this->getJson('/api/marketer/payment-accounts', $h)->assertOk()->json('data'));
         $this->assertCount(0, $this->getJson('/api/marketer/payment-accounts', $this->headers($this->otherMarketer))->json('data'));

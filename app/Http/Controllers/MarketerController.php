@@ -53,6 +53,8 @@ class MarketerController extends Controller
             if ($status !== 'approved') {
                 $q->where('banned', $status === 'inactive' ? 1 : 0);
             }
+        } elseif ($status === 'documents') { // a NID or other paper waits for a check
+            $q->whereIn('id', \App\Models\MarketerDocument::where('status', \App\Models\MarketerDocument::PENDING)->select('user_id'));
         } elseif (in_array($status, ['pending', 'rejected'], true)) {
             $q->whereHas('marketerProfile', fn ($p) => $p->where('application_status', $status));
         }

@@ -1532,6 +1532,8 @@ class OrderAccountingService
                 'admin_note' => $note,
             ]);
 
+            $outside = $topup->collected_outside ? "Paid outside the website via {$topup->payment_method} (Trx: {$topup->trx_id}), recorded by ResellerBrain" . ($topup->hire_id ? " for ad job #{$topup->hire_id}" : '') : null;
+
             // Credit reseller wallet balance. One credit row per top-up: approving a
             // top-up that was approved, rejected and approved again reuses its row
             // instead of adding a second credit.
@@ -1547,7 +1549,7 @@ class OrderAccountingService
                     'source' => $topup->payment_method,
                     'trx_id' => $topup->trx_id,
                     'status' => 'completed',
-                    'note' => "Wallet balance recharge approved via {$topup->payment_method} (Trx: {$topup->trx_id})",
+                    'note' => $outside ?? "Wallet balance recharge approved via {$topup->payment_method} (Trx: {$topup->trx_id})",
                 ]
             );
 
@@ -1563,9 +1565,17 @@ class OrderAccountingService
                     'trx_type' => 'credit',
                     'source' => $topup->payment_method,
                     'status' => 'completed',
-                    'note' => "Credit transaction for wallet recharge #{$topup->id} via {$topup->payment_method} (Trx: {$topup->trx_id})",
+                    'note' => $outside ?? "Credit transaction for wallet recharge #{$topup->id} via {$topup->payment_method} (Trx: {$topup->trx_id})",
                 ]
             );
+
+            // The charge of the payment method: its own row, ResellerBrain's money, never in the wallet.
+            if ((float) $topup->charge > 0) {
+                Transaction::updateOrCreate(['ref_id' => $topup->id, 'type' => 'topup_charge'], [
+                    'amount' => $topup->charge, 'trx_id' => $topup->trx_id, 'trx_type' => 'credit', 'source' => $topup->payment_method, 'status' => 'completed',
+                    'note' => "Payment method charge ({$topup->charge_rule}) of wallet recharge #{$topup->id}",
+                ]);
+            }
 
             // A recharge made for an order's reliability deposit: hold the deposit now.
             $this->holdAdvanceAfterRecharge($topup);
@@ -1593,7 +1603,7 @@ class OrderAccountingService
                 }
                 ResellerTransaction::where('type', 'wallet_topup')->where('ref_id', $topup->id)->where('reseller_id', $topup->user_id)
                     ->update(['status' => 'rejected', 'note' => "Wallet recharge approval reversed: {$reason}"]);
-                Transaction::where('type', 'wallet_topup')->where('ref_id', $topup->id)->update(['status' => 'reversed']);
+                Transaction::whereIn('type', ['wallet_topup', 'topup_charge'])->where('ref_id', $topup->id)->update(['status' => 'reversed']);
             }
 
             $topup->update([

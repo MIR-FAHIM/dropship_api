@@ -514,7 +514,7 @@ class TransactionController extends Controller
 
         $topups = WalletTopup::where('user_id', $userId)
             ->orderByDesc('created_at')->orderByDesc('id')
-            ->paginate($perPage, ['id', 'user_id', 'amount', 'payment_method', 'sender_phone', 'trx_id', 'status', 'approved_by', 'approved_at', 'admin_note', 'created_at'], 'topups_page')
+            ->paginate($perPage, ['id', 'user_id', 'hire_id', 'amount', 'payment_method', 'collected_outside', 'sender_phone', 'trx_id', 'status', 'approved_by', 'approved_at', 'admin_note', 'created_at'], 'topups_page')
             ->withQueryString();
 
         $pendingCredits = ResellerTransaction::where('reseller_id', $userId)

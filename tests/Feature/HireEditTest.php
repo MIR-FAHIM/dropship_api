@@ -9,6 +9,7 @@ use App\Models\Notification;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\Vendor;
+use App\Models\WalletTopup;
 use App\Models\AppSetting;
 use App\Models\MarketerService;
 use App\Models\ResellerTransaction;
@@ -425,5 +426,86 @@ class HireEditTest extends TestCase
         $proof = \App\Models\MarketerProof::firstOrFail();
         $this->assertSame($this->shihab->id, (int) $proof->user_id);
         $this->act($this->shihab, 'DELETE', "proofs/{$proof->id}")->assertOk();
+    }
+
+    /** An accepted job of ৳616 (the normal rate); the balance is 600, so 16 is missing. */
+    private function short16(): int
+    {
+        $this->recharge(600);
+        $id = $this->oldRequest();
+        $this->edit($id, ['dollar_rate' => null])->assertOk();
+        $this->assign($id, $this->shihab)->assertOk();
+        $this->price($id, ['agree' => true])->assertOk();
+        $this->accept($id);
+
+        return $id;
+    }
+
+    private function outside(int $id, array $body, ?User $by = null)
+    {
+        return $this->postJson("/api/admin/freelance/hires/{$id}/outside-payments", $body, $this->h($by ?? $this->admin));
+    }
+
+    public function test_money_paid_outside_the_website_is_recorded_once_and_fills_the_balance(): void
+    {
+        $id = $this->short16();
+        $this->agree($id, 616)->assertUnprocessable();
+        $yesterday = now('Asia/Dhaka')->subDay()->toDateString();
+
+        $m = $this->outside($id, ['amount' => 16, 'method' => 'cash', 'paid_on' => $yesterday, 'note' => 'Taken at the office'])->assertCreated()->json('data.money');
+        $this->assertEquals([0, true, 16, 'cash', 'Taken at the office', false], [$m['short_by'], $m['waiting_dropshipper'],
+            $m['outside_payments'][0]['amount'], $m['outside_payments'][0]['method'], $m['outside_payments'][0]['note'], $m['outside_payments'][0]['voided']]);
+        $topup = WalletTopup::sole();
+        $this->assertSame([true, $id, 'approved', "CASH-{$topup->id}", $this->admin->id], [$topup->collected_outside, $topup->hire_id, $topup->status, $topup->trx_id, $topup->approved_by]);
+        $this->assertEquals(616, $this->wallet()['available_balance']);
+        $this->assertStringContainsString('Paid outside the website', ResellerTransaction::where('ref_id', $topup->id)->sole()->note);
+        $this->assertTrue($this->told($this->dropshipper, 'আপনার পেমেন্ট পাওয়া গেছে'));
+        $this->assertSame('outside_payment', FreelanceHire::find($id)->logs()->latest('id')->first()->action);
+
+        // In the cash book once, on the day the money came.
+        foreach ([[$yesterday, 16], [now('Asia/Dhaka')->toDateString(), 0]] as [$day, $sum]) {
+            $report = $this->getJson("/api/reports/cashflow-dashboard?date_from={$day}&date_to={$day}", $this->h($this->admin))->assertOk();
+            $this->assertSame($sum > 0, str_contains($report->getContent(), 'paid outside the website'), $day);
+        }
+
+        // The dropshipper still says yes themself. After that the money is locked and the record can not be taken out.
+        $this->assertNull(FreelanceHire::find($id)->money_status);
+        $this->agree($id, 616)->assertOk();
+        $this->deleteJson("/api/admin/freelance/hires/{$id}/outside-payments/{$topup->id}", [], $this->h($this->admin))->assertUnprocessable();
+        $this->assertStringNotContainsString('outside', json_encode($this->mine($id)));
+        $this->assertStringNotContainsString('outside', $this->getJson("/api/marketer/freelance/hires/{$id}", $this->h($this->shihab))->assertOk()->getContent());
+    }
+
+    public function test_a_wrong_outside_payment_is_removed_and_bad_ones_are_refused(): void
+    {
+        $id = $this->short16();
+        $this->outside($id, ['amount' => 16, 'method' => 'bkash'])->assertUnprocessable()->assertJsonValidationErrors('trx_id');
+        $this->outside($id, ['amount' => 0, 'method' => 'cash'])->assertUnprocessable();
+        $this->outside($id, ['amount' => 16, 'method' => 'cheque'])->assertUnprocessable();
+        $this->outside($id, ['amount' => 16, 'method' => 'cash', 'paid_on' => now('Asia/Dhaka')->addDay()->toDateString()])->assertUnprocessable();
+        $manager = User::factory()->create(['user_type' => 'product manager', 'role' => 'product manager', 'banned' => 0]);
+        $this->outside($id, ['amount' => 16, 'method' => 'cash'], $manager)->assertForbidden();
+        $this->outside($id, ['amount' => 16, 'method' => 'cash'], $this->dropshipper)->assertForbidden();
+        $this->assertSame(0, WalletTopup::count());
+
+        $this->outside($id, ['amount' => 16, 'method' => 'bkash', 'trx_id' => 'BK1'])->assertCreated();
+        $this->outside($id, ['amount' => 16, 'method' => 'bkash', 'trx_id' => 'BK1'])->assertUnprocessable()->assertJsonValidationErrors('trx_id');
+        $this->postJson('/api/wallet/topup', ['amount' => 50, 'payment_method' => 'bkash', 'trx_id' => 'BK1'], $this->h($this->dropshipper))->assertUnprocessable();
+        $this->outside($id, ['amount' => 20, 'method' => 'cash'])->assertCreated();
+        $this->outside($id, ['amount' => 20, 'method' => 'cash'])->assertUnprocessable(); // pressed twice
+        $this->assertEquals(636, $this->wallet()['available_balance']);
+
+        $first = WalletTopup::where('trx_id', 'BK1')->sole()->id;
+        $url = "/api/admin/freelance/hires/{$id}/outside-payments/{$first}";
+        $m = $this->deleteJson($url, [], $this->h($this->admin))->assertOk()->json('data.money');
+        $this->assertSame([false, true], array_column($m['outside_payments'], 'voided'));
+        $this->assertEquals(620, $this->wallet()['available_balance']);
+        $this->deleteJson($url, [], $this->h($this->admin))->assertUnprocessable();
+        // A recharge the dropshipper sent themself is not touched from here.
+        $own = WalletTopup::create(['user_id' => $this->dropshipper->id, 'amount' => 50, 'payment_method' => 'bkash', 'trx_id' => 'OWN', 'status' => 'approved']);
+        $this->deleteJson("/api/admin/freelance/hires/{$id}/outside-payments/{$own->id}", [], $this->h($this->admin))->assertUnprocessable();
+
+        $this->postJson("/api/admin/freelance/hires/{$id}/cancel", ['reason' => 'x'], $this->h($this->admin))->assertOk();
+        $this->outside($id, ['amount' => 5, 'method' => 'cash'])->assertUnprocessable(); // closed
     }
 }

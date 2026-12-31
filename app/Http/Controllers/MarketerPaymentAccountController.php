@@ -29,13 +29,14 @@ class MarketerPaymentAccountController extends Controller
             $data = $request->validate([
                 'method' => ['required', 'in:' . implode(',', array_keys(self::METHODS))],
                 'account_no' => ['required', 'string', 'max:64'],
-                'acc_name' => ['nullable', 'string', 'max:191'],
+                'acc_name' => ['required_if:method,bank_transfer', 'nullable', 'string', 'max:191'],
                 'bank_name' => ['required_if:method,bank_transfer', 'nullable', 'string', 'max:191'],
-                'branch' => ['nullable', 'string', 'max:191'],
-                'route' => ['nullable', 'string', 'max:64'],
-            ]);
+                'branch' => ['required_if:method,bank_transfer', 'nullable', 'string', 'max:191'],
+                'route' => ['required_if:method,bank_transfer', 'nullable', 'string', 'regex:/^[0-9]{9}$/'],
+            ], ['acc_name.required_if' => 'Write the account holder name.', 'bank_name.required_if' => 'Write the bank name.', 'branch.required_if' => 'Write the branch name.',
+                'route.required_if' => 'Write the routing number.', 'route.regex' => 'The routing number has 9 digits.']);
         } catch (ValidationException $e) {
-            return response()->json(['status' => 'failed', 'message' => 'Validation failed', 'errors' => $e->errors()], 422);
+            return response()->json(['status' => 'failed', 'message' => collect($e->errors())->flatten()->first(), 'errors' => $e->errors()], 422);
         }
 
         $accountNo = trim($data['account_no']);

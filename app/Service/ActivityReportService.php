@@ -610,7 +610,7 @@ class ActivityReportService
 
             'kyc_uploads' => DB::table('documents_kyc')->selectRaw('user_id as uid, type as detail, created_at as at')
                 ->whereBetween('created_at', $between),
-            'wallet_topups' => $simple('wallet_topups', 'user_id'),
+            'wallet_topups' => $simple('wallet_topups', 'user_id')->where('collected_outside', false), // those an admin recorded are not the dropshipper's work
             'withdraw_requests' => $simple('withdraw_requests', 'user_id'),
             default => null,
         };

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\MarketerDocument;
 use App\Models\MarketerProfile;
 use App\Models\User;
 use App\Service\ApiTokenService;
@@ -24,6 +25,7 @@ class MarketerApplicationTest extends TestCase
     {
         parent::setUp();
         Storage::fake('public');
+        Storage::fake('local');
         Mail::fake();
         $this->admin = User::factory()->create(['user_type' => 'admin', 'role' => 'admin', 'banned' => 0]);
     }
@@ -42,7 +44,16 @@ class MarketerApplicationTest extends TestCase
             'avatar' => UploadedFile::fake()->createWithContent('me.png', base64_decode(self::PNG)),
             'agency_logo' => UploadedFile::fake()->createWithContent('logo.png', base64_decode(self::PNG)),
             'campaign_screenshot' => UploadedFile::fake()->createWithContent('ads.png', base64_decode(self::PNG)),
+            'nid_front' => UploadedFile::fake()->createWithContent('front.png', base64_decode(self::PNG)),
+            'nid_back' => UploadedFile::fake()->create('back.pdf', 40, 'application/pdf'),
         ], ['Accept' => 'application/json']);
+    }
+
+    private function checkNid(User $user): void
+    {
+        foreach (MarketerDocument::where('user_id', $user->id)->pluck('id') as $id) {
+            $this->patchJson("/api/admin/marketers/documents/{$id}", ['status' => 'approved'], $this->h($this->admin))->assertOk();
+        }
     }
 
     private function login(string $email = 'tanvir@example.com', string $password = 'secret123')
@@ -77,6 +88,8 @@ class MarketerApplicationTest extends TestCase
         $this->apply(['email' => 'x2@example.com', 'facebook_page' => 'not a link'])->assertUnprocessable();
         $this->apply(['email' => 'x3@example.com', 'niche' => 'weapons'])->assertUnprocessable();
         $this->apply(['email' => 'x4@example.com', 'password' => '123'])->assertUnprocessable();
+        $this->apply(['email' => 'x5@example.com', 'nid_back' => null])->assertUnprocessable()->assertJsonPath('message', 'NID back side is needed: a clear photo or a PDF.');
+        $this->apply(['email' => 'x6@example.com', 'nid_front' => UploadedFile::fake()->create('nid.html', 5, 'text/html')])->assertUnprocessable();
         $this->apply(['email' => 'mid@example.com'])->assertUnprocessable(); // email already used
     }
 
@@ -89,6 +102,9 @@ class MarketerApplicationTest extends TestCase
         $this->assertSame(1, $pending['pending_count']);
         $this->assertSame($user->id, $pending['data'][0]['id']);
 
+        // The NID comes first.
+        $this->postJson("/api/admin/marketers/{$user->id}/approve", [], $this->h($this->admin))->assertUnprocessable()->assertJsonPath('errors.nid.0', 'The NID is not verified.');
+        $this->checkNid($user);
         $this->postJson("/api/admin/marketers/{$user->id}/approve", [], $this->h($this->admin))->assertOk()
             ->assertJsonPath('data.application_status', 'approved')->assertJsonPath('data.commission_rate', 15);
         $this->login()->assertOk();
@@ -114,7 +130,8 @@ class MarketerApplicationTest extends TestCase
     {
         $this->apply(['ad_spend_usd' => 500, 'campaigns_run' => 5]);
         $user = User::where('email', 'tanvir@example.com')->first();
-        $this->postJson("/api/admin/marketers/{$user->id}/approve", [], $this->h($this->admin));
+        $this->checkNid($user);
+        $this->postJson("/api/admin/marketers/{$user->id}/approve", [], $this->h($this->admin))->assertOk();
         $h = $this->h($user->fresh());
         $details = ['name' => 'Tanvir A.', 'business_name' => 'ScaleUp', 'whatsapp' => '01811000000', 'facebook_page' => 'https://facebook.com/scaleup',
             'ad_spend_usd' => 12000, 'campaigns_run' => 20, 'niche' => 'gadgets_electronics', 'campaign_type' => 'mixed'];

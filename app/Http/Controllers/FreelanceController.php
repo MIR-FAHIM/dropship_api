@@ -16,6 +16,7 @@ use App\Service\ExpertPublicText;
 use App\Service\HireForm;
 use App\Service\HireMoney;
 use App\Service\HireProgress;
+use App\Service\HireReports;
 use App\Service\NotificationService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -866,6 +867,7 @@ class FreelanceController extends Controller
             'estimate' => ExpertPricing::estimate(ExpertPricing::forDropshipper($this->jobPrice($hire)), HireForm::totalUsd($hire->details)),
             'price_offer' => $viewer === 'dropshipper' && $this->needsPriceAnswer($hire) ? $this->priceOffer($hire) : null,
             'money' => match ($viewer) { 'dropshipper' => $this->money()->forDropshipper($hire), 'admin' => $this->money()->forAdmin($hire, $this->isAccountsAdmin(request())), default => null },
+            'reports' => app(HireReports::class)->block($hire, $viewer),
             'updates' => $this->thread($hire, $viewer === 'dropshipper' ? FreelanceHireUpdate::THREAD_DROPSHIPPER : null),
         ] + ($viewer === 'admin' && $hire->isViaAdmin() ? $this->assignment($hire) : []);
     }
@@ -887,6 +889,7 @@ class FreelanceController extends Controller
             'estimate' => ExpertPricing::estimate($price, HireForm::totalUsd($hire->details)),
             'dropshipper' => null, 'freelancer' => null, 'service' => null, 'contact_unlocked' => false,
             'money' => $this->money()->forExpert($hire),
+            'reports' => app(HireReports::class)->block($hire, 'freelancer'),
             'updates' => $this->thread($hire, FreelanceHireUpdate::THREAD_EXPERT)
                 // Messages of an expert who had this job before are not for the next one.
                 ->filter(fn ($u) => $u['author_role'] === 'admin' ? $u['created_at'] >= $this->jobSince($hire) : $u['user_id'] === $hire->freelancer_id)

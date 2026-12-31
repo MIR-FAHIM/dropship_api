@@ -5,6 +5,8 @@ namespace App\Service;
 use App\Models\DocumentKyc;
 use App\Models\EcommerceWebsiteLead;
 use App\Models\FreelanceHire;
+use App\Models\FreelanceHireReport;
+use App\Models\MarketerDocument;
 use App\Models\Lead;
 use App\Models\MarketerProof;
 use App\Models\MarketerService;
@@ -93,6 +95,9 @@ class AdminTodoService
             'hire_next' => [false, fn () => $this->waiting(FreelanceHire::whereIn('id', app(HireProgress::class)->waitingForAdmin($accounts, ['start', 'quiet', 'budget_used', 'finish'])), 24, 'updated_at')],
             'hire_money' => [true, fn () => $this->waiting(app(HireProgress::class)->moneyWork(FreelanceHire::query()), 24, 'updated_at')],
             'expert_proofs' => [true, fn () => $this->proofs()],
+            'marketer_documents' => [true, fn () => $this->waiting(MarketerDocument::where('status', MarketerDocument::PENDING), 48, 'updated_at')],
+            'ad_reports' => [false, fn () => $this->waiting(FreelanceHireReport::where('status', FreelanceHireReport::PENDING), 24)],
+            'ad_reports_missing' => [false, fn () => ['count' => $n = count(app(HireReports::class)->missingIds()), 'late' => $n, 'oldest_at' => null]],
             'campaign_help' => [false, fn () => $this->campaignHelp()],
             'vendor_invoices' => [true, fn () => $this->waiting(SettlementInvoice::where('type', SettlementInvoice::TYPE_VENDOR_SETTLEMENT)
                 ->where('status', SettlementInvoice::STATUS_PAID), 24, 'paid_at')],

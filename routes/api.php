@@ -110,6 +110,9 @@ Route::post('/vendor/products/{id}/winning', [\App\Http\Controllers\WinningProdu
 Route::prefix('admin/settings')->middleware('admin')->group(function () {
     Route::get('/auto-approval', [\App\Http\Controllers\AdminSettingsController::class, 'autoApproval']);
     Route::put('/auto-approval', [\App\Http\Controllers\AdminSettingsController::class, 'updateAutoApproval']);
+    // Charge of each payment method for a wallet recharge
+    Route::get('/deposit-charges', [\App\Http\Controllers\AdminSettingsController::class, 'depositCharges'])->middleware('admin:accounts');
+    Route::put('/deposit-charges', [\App\Http\Controllers\AdminSettingsController::class, 'updateDepositCharges'])->middleware('admin:accounts');
 });
 
 Route::prefix('admin/sourcing-requests')->middleware('admin')->group(function () {
@@ -173,16 +176,23 @@ Route::prefix('admin/freelance')->middleware('admin')->group(function () {
     Route::get('/hires', [\App\Http\Controllers\FreelanceController::class, 'adminHires']);
     Route::get('/hires/{id}', [\App\Http\Controllers\FreelanceController::class, 'adminHire'])->whereNumber('id');
     Route::patch('/hires/{id}/status', [\App\Http\Controllers\FreelanceController::class, 'adminSetStatus'])->whereNumber('id');
+    // Who runs which campaign for whom, and the daily ad results to check
+    Route::get('/campaigns', [\App\Http\Controllers\CampaignMapController::class, 'index']);
+    Route::get('/reports', [\App\Http\Controllers\HireReportController::class, 'index']);
+    Route::patch('/reports/{reportId}', [\App\Http\Controllers\HireReportController::class, 'review'])->whereNumber('reportId');
     // Money of an ad job: check ad spend, pay the marketer
     Route::middleware('admin:accounts')->group(function () {
         Route::patch('/hires/{id}/spends/{spendId}', [\App\Http\Controllers\HireMoneyController::class, 'reviewSpend'])->whereNumber(['id', 'spendId']);
         Route::post('/hires/{id}/payments', [\App\Http\Controllers\HireMoneyController::class, 'addPayment'])->whereNumber('id');
+        Route::post('/hires/{id}/outside-payments', [\App\Http\Controllers\HireMoneyController::class, 'addOutsidePayment'])->whereNumber('id');
+        Route::delete('/hires/{id}/outside-payments/{topupId}', [\App\Http\Controllers\HireMoneyController::class, 'removeOutsidePayment'])->whereNumber(['id', 'topupId']);
         Route::delete('/hires/{id}/payments/{paymentId}', [\App\Http\Controllers\HireMoneyController::class, 'voidPayment'])->whereNumber(['id', 'paymentId']);
     });
     // Everything an expert does in the marketer panel, done by an admin for them (ActForExpert)
     Route::prefix('experts/{expert}/act')->whereNumber('expert')->middleware(\App\Http\Middleware\ActForExpert::class)->group(function () {
         Route::post('/hires/{id}/accept', [\App\Http\Controllers\FreelanceController::class, 'accept'])->whereNumber('id');
         Route::post('/hires/{id}/done', [\App\Http\Controllers\HireAssignmentController::class, 'workDone'])->whereNumber('id');
+        Route::post('/hires/{id}/reports', [\App\Http\Controllers\HireReportController::class, 'store'])->whereNumber('id');
         Route::middleware('admin:accounts')->group(function () {
             Route::post('/hires/{id}/spends', [\App\Http\Controllers\HireMoneyController::class, 'addSpend'])->whereNumber('id');
             Route::get('/profile', [\App\Http\Controllers\FreelanceController::class, 'myListing']);
@@ -223,6 +233,17 @@ Route::prefix('admin/marketers')->name('admin.marketers.')->middleware('admin:ac
     Route::post('/{id}/approve', [\App\Http\Controllers\MarketerApplicationController::class, 'approve'])->whereNumber('id')->name('approve');
     Route::post('/{id}/reject', [\App\Http\Controllers\MarketerApplicationController::class, 'reject'])->whereNumber('id')->name('reject');
     Route::patch('/{id}/level', [\App\Http\Controllers\MarketerApplicationController::class, 'setLevel'])->whereNumber('id')->name('level');
+    // The marketer's page: papers, money, safe access
+    Route::get('/{id}/overview', [\App\Http\Controllers\CampaignMapController::class, 'marketer'])->whereNumber('id')->name('overview');
+    Route::get('/{id}/documents', [\App\Http\Controllers\MarketerDocumentController::class, 'forAdmin'])->whereNumber('id')->name('documents');
+    Route::post('/{id}/documents', [\App\Http\Controllers\MarketerDocumentController::class, 'adminSave'])->whereNumber('id')->name('documents.save');
+    Route::patch('/documents/{docId}', [\App\Http\Controllers\MarketerDocumentController::class, 'review'])->whereNumber('docId')->name('documents.review');
+    Route::get('/documents/{docId}/file', [\App\Http\Controllers\MarketerDocumentController::class, 'adminFile'])->whereNumber('docId')->name('documents.file');
+    Route::get('/{id}/money', [\App\Http\Controllers\MarketerPayoutController::class, 'forAdmin'])->whereNumber('id')->name('money');
+    Route::get('/payouts/{kind}/{id}/slip', [\App\Http\Controllers\MarketerPayoutController::class, 'adminSlip'])->whereIn('kind', ['job', 'commission'])->whereNumber('id')->name('payouts.slip');
+    Route::post('/payouts/{kind}/{id}/slip', [\App\Http\Controllers\MarketerPayoutController::class, 'saveSlip'])->whereIn('kind', ['job', 'commission'])->whereNumber('id')->name('payouts.slip.save');
+    Route::post('/{id}/safe-access', [\App\Http\Controllers\SafeAccessController::class, 'start'])->whereNumber('id')->name('safe-access');
+    Route::get('/{id}/audit', [\App\Http\Controllers\SafeAccessController::class, 'audit'])->whereNumber('id')->name('audit');
     Route::get('/{id}/clients', [MarketerController::class, 'adminClients'])->whereNumber('id')->name('clients.index');
     Route::patch('/clients/{id}/end', [MarketerController::class, 'endClient'])->whereNumber('id')->name('clients.end');
     // Partner Portal: commission lines, rates and payouts
@@ -289,6 +310,21 @@ Route::prefix('marketer')->name('marketer.panel.')->group(function () {
     Route::post('/freelance/hires/{id}/updates', [\App\Http\Controllers\FreelanceController::class, 'freelancerUpdate'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.updates');
     Route::post('/freelance/hires/{id}/spends', [\App\Http\Controllers\HireMoneyController::class, 'addSpend'])->whereNumber('id')->middleware('throttle:30,1')->name('freelance.spends');
     Route::delete('/freelance/hires/{id}/spends/{spendId}', [\App\Http\Controllers\HireMoneyController::class, 'deleteSpend'])->whereNumber(['id', 'spendId'])->name('freelance.spends.destroy');
+    // Daily ad results of a running job
+    Route::post('/freelance/hires/{id}/reports', [\App\Http\Controllers\HireReportController::class, 'store'])->whereNumber('id')->middleware('throttle:20,1')->name('freelance.reports');
+    Route::delete('/freelance/hires/{id}/reports/{reportId}', [\App\Http\Controllers\HireReportController::class, 'destroy'])->whereNumber(['id', 'reportId'])->name('freelance.reports.destroy');
+    // Private papers: NID and proof of being an ad expert
+    Route::get('/documents', [\App\Http\Controllers\MarketerDocumentController::class, 'mine'])->name('documents');
+    Route::post('/documents', [\App\Http\Controllers\MarketerDocumentController::class, 'save'])->middleware('throttle:20,1')->name('documents.save');
+    Route::delete('/documents/{id}', [\App\Http\Controllers\MarketerDocumentController::class, 'destroy'])->whereNumber('id')->name('documents.destroy');
+    Route::get('/documents/{id}/file', [\App\Http\Controllers\MarketerDocumentController::class, 'myFile'])->whereNumber('id')->name('documents.file');
+    // Everything received, in one list
+    Route::get('/payouts', [\App\Http\Controllers\MarketerPayoutController::class, 'mine'])->name('payouts');
+    Route::get('/payouts/{kind}/{id}/slip', [\App\Http\Controllers\MarketerPayoutController::class, 'mySlip'])->whereIn('kind', ['job', 'commission'])->whereNumber('id')->name('payouts.slip');
+    // An admin is inside this panel (SafeAccessController)
+    Route::get('/safe-access', [\App\Http\Controllers\SafeAccessController::class, 'show'])->name('safe-access.show');
+    Route::patch('/safe-access', [\App\Http\Controllers\SafeAccessController::class, 'mode'])->name('safe-access.mode');
+    Route::delete('/safe-access', [\App\Http\Controllers\SafeAccessController::class, 'end'])->name('safe-access.end');
     // F2: where the marketer wants to be paid
     Route::get('/payment-accounts', [\App\Http\Controllers\MarketerPaymentAccountController::class, 'index'])->name('payment-accounts');
     Route::post('/payment-accounts', [\App\Http\Controllers\MarketerPaymentAccountController::class, 'store'])->middleware('throttle:20,1')->name('payment-accounts.store');
@@ -611,6 +647,7 @@ Route::prefix('dropshipper-payouts')->group(function () {
 
 Route::prefix('wallet')->group(function () {
     Route::post('/topup', [WalletTopupController::class, 'requestTopup'])->middleware('log.payment:recharge_request');
+    Route::get('/topup/methods', [WalletTopupController::class, 'methods']);
     Route::get('/topup/my-history', [WalletTopupController::class, 'myTopups']);
     Route::get('/topup/all', [WalletTopupController::class, 'allTopups'])->middleware('admin:accounts');
     Route::post('/topup/{id}/approve', [WalletTopupController::class, 'approveTopup'])->middleware(['log.payment:recharge_approve', 'admin:accounts']);

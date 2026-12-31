@@ -5,9 +5,11 @@ namespace App\Http\Controllers;
 use App\Http\Middleware\ActForExpert;
 use App\Models\AppSetting;
 use App\Models\FreelanceHire as Hire;
+use App\Models\MarketerDocument;
 use App\Models\MarketerProfile as Profile;
 use App\Models\MarketerProof as Proof;
 use App\Models\MarketerService;
+use App\Models\SafeAccessLog;
 use App\Models\User;
 use App\Service\ExpertPricing;
 use App\Service\ExpertPublicText;
@@ -204,7 +206,7 @@ class AdExpertController extends Controller
 
         return $this->ok('Expert', [
             'id' => $user->id, 'name' => $user->name, 'business_name' => $user->business_name, 'banned' => (int) $user->banned,
-            'profile' => $p->only([...self::DETAILS, 'level', 'level_source', 'ad_spend_usd', 'campaigns_run', 'verified_spend_usd', 'dollar_markup', 'fee_markup_percent', 'skills']),
+            'profile' => $p->only([...self::DETAILS, 'level', 'level_source', 'ad_spend_usd', 'campaigns_run', 'verified_spend_usd', 'dollar_markup', 'fee_markup_percent', 'skills', 'mask_identity']),
             'verified' => $p->freelance_verified_at !== null,
             'missing' => $this->missing($p),
             'price' => ExpertPricing::full($p),
@@ -223,6 +225,7 @@ class AdExpertController extends Controller
                 'dollar_markup' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
                 'fee_markup_percent' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
                 'verified_spend_usd' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:1000000000'],
+                'mask_identity' => ['sometimes', 'boolean'],
             ]);
         } catch (ValidationException $e) {
             return $this->invalid($e);
@@ -232,6 +235,7 @@ class AdExpertController extends Controller
             return $this->failed('Expert not found', 404);
         }
         $p->forceFill($data)->save();
+        SafeAccessLog::create(['admin_id' => $this->adminId($request), 'user_id' => $id, 'action' => 'price and masking', 'data' => $data]);
 
         return $this->adminShow($id);
     }
@@ -295,8 +299,9 @@ class AdExpertController extends Controller
         $covers = Proof::whereIn('user_id', $ids)->where('status', Proof::APPROVED)->selectRaw('user_id, COUNT(*) AS n')->groupBy('user_id')->pluck('n', 'user_id');
         $open = $this->openRequests($request->user()->id, $ids);
         $general = ExpertPricing::general();
+        $badges = MarketerDocument::badges($ids);
 
-        return $this->ok('Ad experts', ['experts' => $profiles->map(fn (Profile $p) => $this->card($p, $stats[$p->user_id] ?? null, $open[$p->user_id] ?? null, $general)
+        return $this->ok('Ad experts', ['experts' => $profiles->map(fn (Profile $p) => $this->card($p, $stats[$p->user_id] ?? null, $open[$p->user_id] ?? null, $general, $badges[$p->user_id] ?? [])
             + ['proof_count' => (int) ($covers[$p->user_id] ?? 0)])]);
     }
 
@@ -313,7 +318,7 @@ class AdExpertController extends Controller
         $text = new ExpertPublicText($p->user);
         $proofs = Proof::where('user_id', $p->user_id)->where('status', Proof::APPROVED)->orderBy('account_no')->latest('id')->get();
 
-        return $this->ok('Ad expert', $this->card($p, $this->stats([$p->user_id])[$p->user_id] ?? null, $this->openRequests($request->user()->id, [$p->user_id])[$p->user_id] ?? null) + [
+        return $this->ok('Ad expert', $this->card($p, $this->stats([$p->user_id])[$p->user_id] ?? null, $this->openRequests($request->user()->id, [$p->user_id])[$p->user_id] ?? null, null, MarketerDocument::badges([$p->user_id])[$p->user_id] ?? []) + [
             'proof_count' => $proofs->count(),
             'scaling_note' => $text->clean($p->scaling_note) ?: null,
             'proofs' => $proofs->map(fn (Proof $x) => ['caption' => $text->clean($x->caption) ?: null]
@@ -324,11 +329,14 @@ class AdExpertController extends Controller
     /* ======================= shared ======================= */
 
     /** What a dropshipper sees of an expert. Only add a field that does not tell how to reach them without ResellerBrain. */
-    private function card(Profile $p, ?array $stats, ?array $open, ?array $general = null): array
+    private function card(Profile $p, ?array $stats, ?array $open, ?array $general = null, array $badges = []): array
     {
         return [
             'id' => $p->id,
             'display_name' => $p->display_name,
+            // Only when an admin turned masking off for this expert; phone, email and links stay hidden also then.
+            'full_name' => $p->mask_identity === false ? ($p->user->business_name ?: $p->user->name) : null,
+            'badges' => $badges, // papers an admin checked: nid, meta, business
             'level' => $p->level_source === 'admin' ? $p->level : null, // only a level an admin set
             'experience_years' => $p->experience_years,
             'platforms' => $p->platforms ?? [],

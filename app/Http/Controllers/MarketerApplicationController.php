@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\MarketerDocument;
 use App\Models\MarketerProfile as Profile;
 use App\Models\User;
 use App\Service\MarketerCommissionService;
 use App\Service\NotificationService;
+use App\Service\PrivateFiles;
 use App\Service\RegistrationErrorLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -51,13 +53,16 @@ class MarketerApplicationController extends Controller
             return $this->fail($error, ['whatsapp' => [$error]], 422);
         }
 
-        $stored = [];
+        $stored = $private = [];
         try {
-            $user = $this->createApplicant($request, $data, $stored);
+            $user = $this->createApplicant($request, $data, $stored, $private);
         } catch (\Throwable $e) {
             // Nothing was saved (the transaction rolled back); remove images it had already stored.
             foreach ($stored as $path) {
                 Storage::disk('public')->delete($path);
+            }
+            foreach ($private as $path) {
+                PrivateFiles::delete($path);
             }
 
             return $this->applyFailed($request, $e);
@@ -91,9 +96,9 @@ class MarketerApplicationController extends Controller
     }
 
     /** Creates the blocked marketer account + pending profile in one transaction. */
-    private function createApplicant(Request $request, array $data, array &$stored): User
+    private function createApplicant(Request $request, array $data, array &$stored, array &$private): User
     {
-        return DB::transaction(function () use ($request, $data, &$stored) {
+        return DB::transaction(function () use ($request, $data, &$stored, &$private) {
             $user = User::create([
                 'name' => trim($data['name']),
                 'business_name' => $data['business_name'] ?? null,
@@ -112,6 +117,10 @@ class MarketerApplicationController extends Controller
                 }
             }
             $profile->save();
+            foreach (MarketerDocument::REQUIRED as $type) { // the NID goes to the private disk, never to a public address
+                $private[] = $path = PrivateFiles::store($request->file($type), "marketer-documents/{$user->id}");
+                MarketerDocument::create(['user_id' => $user->id, 'type' => $type, 'file' => $path, 'mime' => $request->file($type)->getMimeType()]);
+            }
 
             return $user;
         });
@@ -160,6 +169,9 @@ class MarketerApplicationController extends Controller
         $profile = Profile::firstOrNew(['user_id' => $user->id]);
         if ($profile->exists && $profile->application_status === Profile::STATUS_APPROVED && !$user->banned) {
             return $this->fail('This partner is already approved.', null, 422);
+        }
+        if (MarketerDocument::missingNid($user->id)) {
+            return $this->fail('Check the NID first: both sides must be given and verified before the account can be approved.', ['nid' => ['The NID is not verified.']], 422);
         }
         $profile->fill(['application_status' => Profile::STATUS_APPROVED, 'rejection_reason' => null,
             'reviewed_by' => $this->adminId($request), 'reviewed_at' => now()])->save();
@@ -286,7 +298,7 @@ class MarketerApplicationController extends Controller
     {
         $limit = ini_get('upload_max_filesize') ?: '2M';
         $tooBig = "is too large for our server (max {$limit}B). Please choose a smaller image.";
-        $names = ['avatar' => 'Marketer photo', 'agency_logo' => 'Agency logo', 'campaign_screenshot' => 'Campaign screenshot'];
+        $names = ['nid_front' => 'NID front side', 'nid_back' => 'NID back side', 'avatar' => 'Marketer photo', 'agency_logo' => 'Agency logo', 'campaign_screenshot' => 'Campaign screenshot'];
         $messages = [
             'facebook_page.url' => 'Enter your Facebook page link, for example facebook.com/yourpage.',
             'portfolio_url.url' => 'Enter a valid website link, for example yourwebsite.com, or leave it empty.',
@@ -296,6 +308,10 @@ class MarketerApplicationController extends Controller
             $messages["{$field}.max"] = "{$name} must be 5 MB or smaller.";
             $messages["{$field}.image"] = "{$name} must be a JPG, PNG or WEBP image.";
             $messages["{$field}.mimes"] = "{$name} must be a JPG, PNG or WEBP image.";
+        }
+        foreach (MarketerDocument::REQUIRED as $field) {
+            $messages["{$field}.required"] = "{$names[$field]} is needed: a clear photo or a PDF.";
+            $messages["{$field}.mimes"] = "{$names[$field]} must be a JPG, PNG, WEBP or PDF file.";
         }
 
         return $messages;
@@ -320,7 +336,7 @@ class MarketerApplicationController extends Controller
             'avatar' => $image,
             'agency_logo' => $image,
             'campaign_screenshot' => $image,
-        ]);
+        ] + ($creating ? array_fill_keys(MarketerDocument::REQUIRED, ['required', ...PrivateFiles::RULES]) : []));
     }
 
     private function fillDetails(Profile $profile, Request $request, array $data, int $userId): void

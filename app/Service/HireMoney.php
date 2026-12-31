@@ -8,6 +8,8 @@ use App\Models\FreelanceHirePayment as Payment;
 use App\Models\FreelanceHireSpend as Spend;
 use App\Models\ResellerTransaction;
 use App\Models\User;
+use App\Models\WalletTopup;
+use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +20,7 @@ use Illuminate\Validation\ValidationException;
  *  2. Ads run on the marketer's card. The marketer adds the spend with a screenshot; only approved spend counts.
  *  3. ResellerBrain pays the marketer before or after the work, in parts if needed.
  *  4. Completed: approved ad cost + service charge leave the wallet. Stopped midway: only the approved ad cost, no service charge.
+ * A dropshipper may pay outside the website: an admin records it, and it goes into the wallet as an approved recharge (WalletTopup::collected_outside).
  * Never more than the dropshipper agreed to. Locked money is still in the wallet, but not available (OrderAccountingService).
  * Lock order everywhere: the hire row, then the user row.
  */
@@ -88,6 +91,64 @@ class HireMoney
             $this->log($hire, $dropshipperId, 'money_locked', ['ads' => $need['ads'], 'fee' => $need['fee']]);
 
             return $hire;
+        });
+    }
+
+    /**
+     * Money the dropshipper gave ResellerBrain outside the website, for this job. It only fills the wallet: the dropshipper still agrees to the total.
+     *
+     * @param array{amount: mixed, method: string, trx_id?: ?string, note?: ?string, paid_on?: ?string} $data
+     */
+    public function addOutsidePayment(int $hireId, array $data, int $adminId): WalletTopup
+    {
+        return DB::transaction(function () use ($hireId, $data, $adminId) {
+            $hire = Hire::lockForUpdate()->find($hireId);
+            if (!$hire || !self::billable($hire) || !in_array($hire->status, Hire::OPEN_STATUSES, true) || $hire->money_status === Hire::MONEY_SETTLED) {
+                $this->stop('A payment can be recorded only for an open job that has a price.');
+            }
+            User::lockForUpdate()->findOrFail($hire->dropshipper_id);
+            $amount = round((float) $data['amount'], 2);
+            $trx = trim((string) ($data['trx_id'] ?? '')) ?: null;
+            if ($trx && ($used = $this->accounting->paymentTrxAlreadyUsed($trx))) {
+                $this->stop("This transaction number was already used for {$used}.", 'trx_id');
+            }
+            if (!$trx && WalletTopup::where('hire_id', $hire->id)->where('amount', $amount)->where('status', 'approved')->where('created_at', '>', now()->subMinutes(2))->exists()) {
+                $this->stop('The same payment was recorded a moment ago. Wait two minutes if there really were two.');
+            }
+            $topup = WalletTopup::create(['user_id' => $hire->dropshipper_id, 'hire_id' => $hire->id, 'amount' => $amount, 'payment_method' => $data['method'],
+                'collected_outside' => true, 'trx_id' => $trx, 'status' => 'pending']);
+            if (!$trx) {
+                $topup->update(['trx_id' => "CASH-{$topup->id}"]);
+            }
+            $topup = $this->accounting->approveWalletTopup($topup, $adminId, $data['note'] ?? null);
+            $day = $data['paid_on'] ?? null;
+            if ($day && $day !== now('Asia/Dhaka')->toDateString()) { // the cash book counts it on the day the money came
+                $topup->update(['approved_at' => Carbon::parse("{$day} 12:00", 'Asia/Dhaka')->utc()]);
+            }
+            $this->log($hire, $adminId, 'outside_payment', ['amount' => $amount, 'method' => $data['method']]);
+
+            return $topup;
+        });
+    }
+
+    /** A wrong entry: the money leaves the wallet again, when it is not locked or used. */
+    public function removeOutsidePayment(int $hireId, int $topupId, int $adminId): WalletTopup
+    {
+        return DB::transaction(function () use ($hireId, $topupId, $adminId) {
+            $hire = Hire::lockForUpdate()->find($hireId);
+            $topup = $hire ? WalletTopup::where('hire_id', $hire->id)->where('collected_outside', true)->where('status', 'approved')->find($topupId) : null;
+            if (!$topup) {
+                $this->stop('Payment not found.');
+            }
+            User::lockForUpdate()->findOrFail($topup->user_id);
+            $free = $this->accounting->calculateUserBalances((int) $topup->user_id)['available_balance'];
+            if ($topup->amount > $free + 0.001) {
+                $this->stop('This money is already locked or used. Only ৳' . number_format(max(0, $free), 2) . ' is free in the wallet.');
+            }
+            $topup = $this->accounting->rejectWalletTopup($topup, $adminId, 'Wrong entry');
+            $this->log($hire, $adminId, 'outside_payment_void', ['amount' => $topup->amount, 'method' => $topup->payment_method]);
+
+            return $topup;
         });
     }
 
@@ -309,7 +370,7 @@ class HireMoney
             'stop_requested' => $hire->stop_requested_at !== null,
             'has_pay_account' => app(MarketerPaymentAccountController::class)->accountsOf($id) !== [],
             'spends' => $this->spends($hire)->where('user_id', $id)->sortByDesc('id')->map(fn (Spend $s) => $s->only(['id', 'usd', 'cost', 'image', 'note', 'status', 'reject_reason']) + ['spent_on' => $s->spent_on->toDateString()])->values(),
-            'payments' => $this->payments($hire)->where('marketer_id', $id)->whereNull('voided_at')->sortByDesc('id')->map(fn (Payment $p) => $p->only(['id', 'direction', 'amount', 'method', 'trx_id', 'paid_at']))->values()];
+            'payments' => $this->payments($hire)->where('marketer_id', $id)->whereNull('voided_at')->sortByDesc('id')->map(fn (Payment $p) => $p->only(['id', 'direction', 'amount', 'method', 'trx_id', 'paid_at']) + ['has_slip' => $p->slip !== null])->values()];
     }
 
     /** $accountsAdmin: this admin pays the marketers, so they also see where each one wants the money. */
@@ -321,7 +382,8 @@ class HireMoney
         $accounts = $this->accounts($hire);
         $spends = $this->spends($hire);
         $payments = $this->payments($hire);
-        $names = User::whereIn('id', $accounts->pluck('marketer_id')->merge($payments->pluck('created_by'))->filter()->unique())->get(['id', 'name', 'business_name'])
+        $outside = WalletTopup::where('hire_id', $hire->id)->where('collected_outside', true)->latest('id')->get();
+        $names = User::whereIn('id', $accounts->pluck('marketer_id')->merge($payments->pluck('created_by'))->merge($outside->pluck('approved_by'))->filter()->unique())->get(['id', 'name', 'business_name'])
             ->mapWithKeys(fn (User $u) => [$u->id => $u->business_name ?: $u->name]);
         $earned = $accounts->sum('earned');
 
@@ -331,7 +393,10 @@ class HireMoney
                 'spends' => $spends->sortByDesc('id')->map(fn (Spend $s) => $s->only(['id', 'usd', 'charge', 'cost', 'image', 'note', 'status', 'reject_reason']) + ['spent_on' => $s->spent_on->toDateString(), 'by' => $names[$s->user_id] ?? null])->values(),
                 'accounts' => $accounts->map(fn ($a) => $a + ['name' => $names[$a['marketer_id']] ?? "#{$a['marketer_id']}",
                     'pay_to' => $accountsAdmin ? app(MarketerPaymentAccountController::class)->accountsOf($a['marketer_id']) : []])->values(),
-                'payments' => $payments->sortByDesc('id')->map(fn (Payment $p) => $p->only(['id', 'marketer_id', 'direction', 'amount', 'method', 'trx_id', 'note', 'paid_at', 'voided_at']) + ['to' => $names[$p->marketer_id] ?? null, 'by' => $names[$p->created_by] ?? null])->values(),
+                'payments' => $payments->sortByDesc('id')->map(fn (Payment $p) => $p->only(['id', 'marketer_id', 'direction', 'amount', 'method', 'trx_id', 'note', 'paid_at', 'voided_at']) + ['has_slip' => $p->slip !== null, 'to' => $names[$p->marketer_id] ?? null, 'by' => $names[$p->created_by] ?? null])->values(),
+                'can_record_outside' => $accountsAdmin && in_array($hire->status, Hire::OPEN_STATUSES, true) && $hire->money_status !== Hire::MONEY_SETTLED,
+                'outside_payments' => $outside->map(fn (WalletTopup $t) => $t->only(['id', 'amount', 'trx_id']) + ['method' => $t->payment_method, 'note' => $t->status === 'approved' ? $t->admin_note : null,
+                    'paid_at' => $t->status === 'approved' ? $t->approved_at : $t->created_at, 'voided' => $t->status !== 'approved', 'by' => $names[$t->approved_by] ?? null])->values(),
                 'income' => $hire->money_status === Hire::MONEY_SETTLED ? round($hire->charged_ads + $hire->charged_fee - $earned, 2) : null,
             ];
     }

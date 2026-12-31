@@ -28,7 +28,7 @@ use Illuminate\Support\Facades\DB;
  *    Paid orders whose invoice isn't synced yet are estimated from the order breakdown.
  *  - Vendor payments: vendors with their own CarryBee account pay the admin through vendor invoices.
  *  - Dropshipper deposits (130/70 advance) paid by bKash/Nagad and verified by the admin.
- *  - Wallet top-ups approved by the admin.
+ *  - Wallet top-ups approved by the admin, and the payment method charge paid on top of them.
  *  - Return charges dropshippers gave by bKash/Nagad/bank/cash (from the wallet is not cash).
  *
  * Cash OUT (money leaves the platform's account):
@@ -56,6 +56,7 @@ class CashflowReportService
         'vendor_payment' => ['in', 'Vendor payments', 'Vendors with their own CarryBee account giving the admin its share (vendor invoices)'],
         'deposit_received' => ['in', 'Dropshipper deposits', 'Reliability deposits (advance) paid by bKash/Nagad and verified by the admin'],
         'wallet_topup' => ['in', 'Wallet top-ups', 'Dropshippers adding money to their wallet'],
+        'topup_charge' => ['in', 'Recharge charges', 'The payment method charge (bKash, Nagad, bank) that dropshippers paid on top of a wallet top-up. It is ResellerBrain\'s own money, not in any wallet'],
         'return_charge' => ['in', 'Return charges from dropshippers', 'CarryBee return charges that dropshippers gave by bKash, Nagad, bank or cash'],
         'vendor_payout' => ['out', 'Vendor payouts', 'Product price paid to vendors for parcels sent from the platform CarryBee account'],
         'dropshipper_withdraw' => ['out', 'Withdraw requests paid', 'Dropshippers withdrawing their wallet balance'],
@@ -363,7 +364,17 @@ class CashflowReportService
                 'party_id' => $t->user_id,
                 'reference' => $t->trx_id,
                 'method' => $t->payment_method,
-                'detail' => "Wallet top-up #{$t->id}",
+                'detail' => "Wallet top-up #{$t->id}" . ($t->collected_outside ? ' · paid outside the website' : '') . ($t->hire_id ? " · ad job #{$t->hire_id}" : ''),
+            ]);
+        }
+        foreach ($topups->where('charge', '>', 0) as $t) {
+            $push('topup_charge', $t->approved_at ?: $t->updated_at, (float) $t->charge, [
+                'party' => $userName($t->user_id),
+                'party_type' => 'dropshipper',
+                'party_id' => $t->user_id,
+                'reference' => $t->trx_id,
+                'method' => $t->payment_method,
+                'detail' => "Charge ({$t->charge_rule}) of wallet top-up #{$t->id}",
             ]);
         }
         foreach ($returnCharges as $r) {

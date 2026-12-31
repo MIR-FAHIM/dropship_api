@@ -53,6 +53,7 @@ class MarketerProfile extends Model
         'launch_hours_min' => 'integer',
         'launch_hours_max' => 'integer',
         'verified_spend_usd' => 'float',
+        'mask_identity' => 'boolean',
     ];
 
     public function user()

@@ -60,6 +60,9 @@ class SettlementInvoice extends Model
         'adjusted_at',
     ];
 
+    /** The slip is on the private disk: MarketerPayoutController opens it. */
+    protected $hidden = ['slip'];
+
     protected $casts = [
         'orders_count' => 'integer',
         'total_collectable' => 'float',

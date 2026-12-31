@@ -12,8 +12,12 @@ class WalletTopup extends Model
     protected $fillable = [
         'user_id',
         'order_id', // set when this recharge covers the missing part of an order's reliability deposit
+        'hire_id', // set when an admin recorded it for an ad job
         'amount',
+        'charge', // of the payment method, on top of the amount; never goes into the wallet (App\Service\DepositCharge)
+        'charge_rule',
         'payment_method',
+        'collected_outside', // paid outside the website; an admin recorded it
         'sender_phone',
         'trx_id',
         'receipt_image',
@@ -25,8 +29,11 @@ class WalletTopup extends Model
 
     protected $casts = [
         'amount' => 'float',
+        'charge' => 'float',
         'user_id' => 'integer',
         'order_id' => 'integer',
+        'hire_id' => 'integer',
+        'collected_outside' => 'boolean',
         'approved_by' => 'integer',
         'approved_at' => 'datetime',
     ];

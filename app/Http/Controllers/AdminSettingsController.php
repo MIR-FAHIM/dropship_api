@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Service\AutoApprovalService;
+use App\Service\DepositCharge;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 /** Admin → Settings. */
 class AdminSettingsController extends Controller
@@ -38,6 +40,28 @@ class AdminSettingsController extends Controller
             'message' => 'Auto approval settings saved',
             'data' => $settings + ['waiting' => $this->waitingCounts()],
         ]);
+    }
+
+    /** GET /admin/settings/deposit-charges */
+    public function depositCharges(): JsonResponse
+    {
+        return response()->json(['status' => 'success', 'message' => 'Payment method charges', 'data' => DepositCharge::all()]);
+    }
+
+    /** PUT /admin/settings/deposit-charges {methods: [{method, on, type: percent|fixed, value, pay_to}]} */
+    public function updateDepositCharges(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'methods' => ['required', 'array'],
+            'methods.*.method' => ['required', 'distinct', Rule::in(array_keys(DepositCharge::METHODS))],
+            'methods.*.on' => ['required', 'boolean'],
+            'methods.*.type' => ['required', Rule::in([DepositCharge::PERCENT, DepositCharge::FIXED])],
+            'methods.*.value' => ['required', 'numeric', 'min:0', 'max:10000'],
+            'methods.*.pay_to' => ['nullable', 'string', 'max:500'],
+        ]);
+        $admin = $request->attributes->get('api_user') ?? $request->user();
+
+        return response()->json(['status' => 'success', 'message' => 'Payment method charges saved', 'data' => DepositCharge::save($data['methods'], $admin?->id)]);
     }
 
     /** How many sign-ups of each kind are still waiting for review. */

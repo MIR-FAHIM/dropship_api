@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\SafeAccessLog;
 use App\Models\User;
 use App\Service\NotificationService;
 use Closure;
@@ -15,7 +16,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class ActForExpert
 {
-    private const ADMIN = 'acting_admin';
+    public const ADMIN = 'acting_admin';
 
     /** The admin behind this request, or null when it is the expert. */
     public static function admin(): ?User
@@ -36,6 +37,7 @@ class ActForExpert
 
         $response = $next($request);
         if (!$request->isMethod('GET') && $response->isSuccessful()) {
+            SafeAccessLog::change($request, (int) $admin?->id, $expert->id);
             $hire = preg_match('~/hires/(\d+)/~', $request->path(), $m) ? $m[1] : null;
             app(NotificationService::class)->createNotificationSafely([
                 'title' => $hire ? 'ResellerBrain updated your job' : 'ResellerBrain updated your profile',

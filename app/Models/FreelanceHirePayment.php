@@ -11,7 +11,10 @@ class FreelanceHirePayment extends Model
     public const BACK = 'back';
     public const METHODS = ['bkash', 'nagad', 'rocket', 'bank', 'cash'];
 
-    protected $fillable = ['hire_id', 'marketer_id', 'direction', 'amount', 'method', 'trx_id', 'note', 'paid_at', 'created_by', 'voided_at', 'voided_by'];
+    protected $fillable = ['hire_id', 'marketer_id', 'direction', 'amount', 'method', 'trx_id', 'note', 'paid_at', 'created_by', 'voided_at', 'voided_by', 'slip'];
+
+    /** The slip is on the private disk: MarketerPayoutController opens it. */
+    protected $hidden = ['slip'];
 
     protected $casts = ['amount' => 'float', 'paid_at' => 'datetime', 'voided_at' => 'datetime'];
 

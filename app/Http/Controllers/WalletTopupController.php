@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use App\Models\FreelanceHire;
 use App\Models\WalletTopup;
+use App\Service\DepositCharge;
 use App\Service\NotificationService;
 use App\Service\OrderAccountingService;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +41,12 @@ class WalletTopupController extends Controller
         ], $code);
     }
 
+    /** GET /wallet/topup/methods — how a dropshipper can pay, with the charge of each method. */
+    public function methods()
+    {
+        return $this->success('Payment methods', collect(DepositCharge::all())->where('on', true)->map(fn ($m) => array_diff_key($m, ['on' => 1]))->values());
+    }
+
     /**
      * POST /wallet/topup
      * Dropshipper submits wallet recharge request.
@@ -57,7 +65,19 @@ class WalletTopupController extends Controller
                 'trx_id' => ['required', 'string', 'max:100'],
                 'sender_phone' => ['nullable', 'string', 'max:30'],
                 'receipt_image' => ['nullable', 'string', 'max:255'],
+                'charge' => ['nullable', 'numeric', 'min:0'], // what the dropshipper saw; an older app does not send it
+                'hire_id' => ['nullable', 'integer'],
             ]);
+
+            $method = DepositCharge::for($validated['payment_method'], (float) $validated['amount']);
+            if ($method && !$method['on']) {
+                return $this->failed('This payment method is not available now. Choose another one.', null, 422);
+            }
+            $charge = isset($validated['charge']) ? ($method['charge'] ?? 0.0) : 0.0;
+            if (isset($validated['charge']) && abs($charge - (float) $validated['charge']) > 0.015) {
+                return $this->failed('The charge of this payment method has changed. Refresh the page and check the new total.', null, 422);
+            }
+            $hireId = !empty($validated['hire_id']) ? FreelanceHire::where('dropshipper_id', $userId)->whereKey($validated['hire_id'])->value('id') : null;
 
             // A rejected recharge does not block its transaction ID: it can be submitted again.
             $existing = WalletTopup::where('trx_id', $validated['trx_id'])->where('status', '!=', 'rejected')->first();
@@ -71,7 +91,10 @@ class WalletTopupController extends Controller
 
             $topup = WalletTopup::create([
                 'user_id' => $userId,
+                'hire_id' => $hireId,
                 'amount' => (float) $validated['amount'],
+                'charge' => $charge,
+                'charge_rule' => $charge > 0 ? $method['rule'] : null,
                 'payment_method' => $validated['payment_method'],
                 'sender_phone' => $validated['sender_phone'] ?? null,
                 'trx_id' => $validated['trx_id'],
@@ -84,7 +107,7 @@ class WalletTopupController extends Controller
             // Notify Admin of new topup request
             $this->notificationService->createAdminNotifications([
                 'title'      => 'New Wallet Recharge Request',
-                'subtitle'   => "Reseller submitted wallet recharge of {$formattedAmount} BDT via {$topup->payment_method} (Trx: {$topup->trx_id}).",
+                'subtitle'   => "Reseller submitted wallet recharge of {$formattedAmount} BDT via {$topup->payment_method} (Trx: {$topup->trx_id})." . ($topup->charge > 0 ? ' With the charge, check that ' . number_format($topup->amount + $topup->charge, 2, '.', '') . ' BDT came.' : ''),
                 'created_by' => $userId,
                 'is_seen'    => false,
                 'type'       => 'payment',
@@ -179,6 +202,7 @@ class WalletTopupController extends Controller
             return $this->success('All recharge requests fetched successfully.', [
                 'items' => $items,
                 'pending_count' => $pendingCount,
+                'charge_total' => round((float) WalletTopup::where('status', 'approved')->sum('charge'), 2),
                 'approved_total' => $approvedTotal,
             ]);
         } catch (\Throwable $e) {
@@ -204,6 +228,9 @@ class WalletTopupController extends Controller
 
             $adminId = (int) ($request->user()?->id ?: 1);
             $note = $request->input('admin_note', 'Approved by Admin');
+            if ($request->boolean('no_charge') && $topup->charge > 0) { // only the recharge itself came
+                $topup->update(['charge' => 0, 'charge_rule' => null]);
+            }
 
             $topup = $this->orderAccountingService->approveWalletTopup($topup, $adminId, $note);
             $formattedAmount = number_format((float) $topup->amount, 2, '.', '');

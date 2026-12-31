@@ -7,6 +7,7 @@ use App\Models\FreelanceHire as Hire;
 use App\Models\FreelanceHirePayment as Payment;
 use App\Models\FreelanceHireSpend as Spend;
 use App\Service\HireMoney;
+use App\Service\PrivateFiles;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -93,7 +94,7 @@ class HireMoneyController extends FreelanceController
         return $this->ok('Saved', $this->hireDetail(Hire::find($id), 'admin'));
     }
 
-    /** POST /admin/freelance/hires/{id}/payments {marketer_id, direction: out|back, amount, method, trx_id, note, paid_at} */
+    /** POST /admin/freelance/hires/{id}/payments {marketer_id, direction: out|back, amount, method, trx_id, note, paid_at, slip: file} */
     public function addPayment(Request $request, int $id): JsonResponse
     {
         try {
@@ -105,8 +106,13 @@ class HireMoneyController extends FreelanceController
                 'trx_id' => ['required_unless:method,cash', 'nullable', 'string', 'max:100'],
                 'note' => ['nullable', 'string', 'max:300'],
                 'paid_at' => ['nullable', 'date', 'before_or_equal:now'],
-            ], ['trx_id.required_unless' => 'Write the transaction number.']);
+                'slip' => ['nullable', ...PrivateFiles::RULES],
+            ], ['trx_id.required_unless' => 'Write the transaction number.', 'slip.max' => 'The slip must be 5 MB or smaller.', 'slip.mimes' => 'The slip must be a JPG, PNG, WEBP or PDF file.',
+                'slip.uploaded' => 'The slip is too large for our server. Choose a smaller file.']);
             $payment = $this->money()->addPayment($id, $data, $this->adminId($request));
+            if ($request->hasFile('slip')) {
+                $payment->update(['slip' => PrivateFiles::store($request->file('slip'), 'payout-slips')]);
+            }
         } catch (ValidationException $e) {
             return $this->refused($e);
         }
@@ -115,6 +121,39 @@ class HireMoneyController extends FreelanceController
         }
 
         return $this->ok('Payment saved', $this->hireDetail(Hire::find($id), 'admin'), 201);
+    }
+
+    /** POST /admin/freelance/hires/{id}/outside-payments {amount, method, trx_id, paid_on, note} — the dropshipper paid ResellerBrain outside the website. */
+    public function addOutsidePayment(Request $request, int $id): JsonResponse
+    {
+        try {
+            $data = $request->validate([
+                'amount' => ['required', 'numeric', 'min:1', 'max:1000000'],
+                'method' => ['required', Rule::in(Payment::METHODS)],
+                'trx_id' => ['required_unless:method,cash', 'nullable', 'string', 'max:100'],
+                'paid_on' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:' . now('Asia/Dhaka')->toDateString()],
+                'note' => ['nullable', 'string', 'max:300'],
+            ], ['trx_id.required_unless' => 'Write the transaction number.', 'paid_on.before_or_equal' => 'The date can not be in the future.']);
+            $topup = $this->money()->addOutsidePayment($id, $data, $this->adminId($request));
+        } catch (ValidationException $e) {
+            return $this->refused($e);
+        }
+        $this->notify($topup->user_id, $this->adminId($request), 'আপনার পেমেন্ট পাওয়া গেছে', '৳' . number_format($topup->amount, 2) . ' আপনার ব্যালেন্সে যোগ হয়েছে।', "/app/my-hires?open={$id}");
+
+        return $this->ok('Payment recorded', $this->hireDetail(Hire::find($id), 'admin'), 201);
+    }
+
+    /** DELETE /admin/freelance/hires/{id}/outside-payments/{topupId} — a wrong entry. */
+    public function removeOutsidePayment(Request $request, int $id, int $topupId): JsonResponse
+    {
+        try {
+            $topup = $this->money()->removeOutsidePayment($id, $topupId, $this->adminId($request));
+        } catch (ValidationException $e) {
+            return $this->refused($e);
+        }
+        $this->notify($topup->user_id, $this->adminId($request), 'ব্যালেন্স ঠিক করা হয়েছে', '৳' . number_format($topup->amount, 2) . ' ভুল করে যোগ হয়েছিল, তাই ব্যালেন্স থেকে বাদ দেওয়া হয়েছে।', "/app/my-hires?open={$id}");
+
+        return $this->ok('Payment removed', $this->hireDetail(Hire::find($id), 'admin'));
     }
 
     /** DELETE /admin/freelance/hires/{id}/payments/{paymentId} — a wrong entry: it stays in the list, crossed out. */
