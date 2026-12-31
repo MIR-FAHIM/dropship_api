@@ -17,7 +17,7 @@ use Illuminate\Validation\ValidationException;
 /**
  * The full hire form for ad experts: campaign, page, product, video, budget, experience.
  * Kept in freelance_hires.details. What an expert may see of it: forExpert().
- * dollar_rate, service_charge: only an admin can set them. What the dropshipper gives in this job, final; null: the expert's normal price.
+ * dollar_rate, service_charge (৳) or service_charge_percent (% of the ad cost): only an admin can set them. What the dropshipper gives in this job, final; null: the expert's normal price.
  */
 class HireForm
 {
@@ -65,7 +65,8 @@ class HireForm
             'days' => ['required', 'integer', 'min:1', 'max:90'],
             'experience' => [$must, Rule::in(self::EXPERIENCE)],
             'experience_note' => ['nullable', 'string', 'max:500'],
-        ] + ($admin ? ['dollar_rate' => ['nullable', 'numeric', 'min:1', 'max:1000'], 'service_charge' => ['nullable', 'numeric', 'min:0', 'max:1000000']] : []), [
+        ] + ($admin ? ['dollar_rate' => ['nullable', 'numeric', 'min:1', 'max:1000'], 'service_charge' => ['nullable', 'numeric', 'min:0', 'max:1000000'],
+            'service_charge_percent' => ['nullable', 'numeric', 'min:0', 'max:100']] : []), [
             'platform.in' => 'This expert does not work on that platform.',
             'page_link.required' => 'Give the link of your page.',
             'page_link.url' => 'The page link is not correct.',
@@ -104,6 +105,10 @@ class HireForm
             throw ValidationException::withMessages(['video' => ['This product has no video. Give a video link, or say that a video is needed.']]);
         }
 
+        // The charge is in taka or in percent, never both.
+        $charge = array_key_exists('service_charge', $input) || array_key_exists('service_charge_percent', $input) ? $data : $before;
+        $percent = self::percent($charge);
+
         return [
             'platform' => $data['platform'],
             'campaign' => $data['campaign'],
@@ -121,7 +126,8 @@ class HireForm
             'experience_note' => trim((string) ($data['experience_note'] ?? '')) ?: null,
         ] + ($admin ? [
             'dollar_rate' => self::rate(array_key_exists('dollar_rate', $input) ? $data : $before),
-            'service_charge' => self::charge(array_key_exists('service_charge', $input) ? $data : $before),
+            'service_charge' => $percent === null ? self::charge($charge) : null,
+            'service_charge_percent' => $percent,
         ] : []);
     }
 
@@ -135,6 +141,12 @@ class HireForm
     public static function charge(?array $details): ?float
     {
         return isset($details['service_charge']) ? round((float) $details['service_charge'], 2) : null;
+    }
+
+    /** The service charge of this job as a percent of its ad cost, or null. */
+    public static function percent(?array $details): ?float
+    {
+        return isset($details['service_charge_percent']) ? round((float) $details['service_charge_percent'], 2) : null;
     }
 
     public static function hasVideo(Product $product): bool
@@ -174,7 +186,7 @@ class HireForm
             $details = array_diff_key($details, array_flip(self::AFTER_ACCEPT));
         }
 
-        return array_diff_key($details, ['sourcing_id' => 1, 'dollar_rate' => 1, 'service_charge' => 1]); // they would show our markup
+        return array_diff_key($details, ['sourcing_id' => 1, 'dollar_rate' => 1, 'service_charge' => 1, 'service_charge_percent' => 1]); // they would show our markup
     }
 
     /** The product to advertise. Never who supplies it or what it costs us. */

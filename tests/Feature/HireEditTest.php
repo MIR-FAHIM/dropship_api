@@ -323,6 +323,39 @@ class HireEditTest extends TestCase
         $this->assertEquals(370, $this->wallet()['available_balance']);
     }
 
+    public function test_the_service_charge_can_be_a_percent_of_the_ad_cost(): void
+    {
+        $this->recharge(2000);
+        $id = $this->oldRequest();
+        $this->edit($id)->assertOk();
+        foreach ([-1, 101, 'x'] as $bad) {
+            $this->edit($id, ['service_charge_percent' => $bad])->assertUnprocessable()->assertJsonValidationErrors('service_charge_percent');
+        }
+        // 10% of ৳620. The expert keeps their own 15.
+        $a = $this->change($id, ['service_charge_percent' => 10])->assertOk()->json('data');
+        $this->assertEquals([62, 682, 595, [null, 10]], [$a['estimate']['fee'], $a['estimate']['total'], $a['expert_estimate']['total'], $a['history'][0]['data']['service_charge_percent']]);
+        // It follows the budget and the rate; part of a taka is rounded up.
+        $this->change($id, ['days' => 3])->assertOk()->assertJsonPath('data.estimate.fee', 93);
+        $this->change($id, ['days' => 2, 'dollar_rate' => 156])->assertOk()->assertJsonPath('data.estimate.fee', 63); // 62.4
+        $this->change($id, ['dollar_rate' => 155])->assertOk();
+
+        $this->assign($id, $this->shihab)->assertOk();
+        $this->price($id, ['agree' => true, 'total' => 682])->assertOk();
+        $this->assertStringNotContainsString('service_charge', $this->getJson("/api/marketer/freelance/hires/{$id}", $this->h($this->shihab))->assertOk()->getContent());
+        $this->accept($id);
+        $this->agree($id, 682)->assertOk();
+        // More days after the lock: more charge too, so the dropshipper is asked again.
+        $this->change($id, ['days' => 3])->assertOk()->assertJsonPath('data.money.need.total', 1023);
+        $this->change($id, ['days' => 2])->assertOk()->assertJsonPath('data.money.agreed', true);
+
+        // Taka in place of percent, percent in place of taka, and back to the normal charge.
+        $this->edit($id, ['service_charge' => 50])->assertOk();
+        $this->assertEquals([50, null], [FreelanceHire::find($id)->details['service_charge'], FreelanceHire::find($id)->details['service_charge_percent']]);
+        $this->edit($id, ['service_charge_percent' => 0])->assertOk()->assertJsonPath('data.estimate.total', 620);
+        $this->assertNull(FreelanceHire::find($id)->details['service_charge']);
+        $this->change($id, ['service_charge_percent' => null])->assertOk()->assertJsonPath('data.estimate.total', 636);
+    }
+
     public function test_a_job_charge_replaces_the_steps_and_the_steps_come_back(): void
     {
         $full = ['fee_model' => 'slab', 'base_dollar_rate' => 145, 'dollar_rate' => 150, 'dollar_markup' => 5, 'base_fee' => null, 'fee' => null,

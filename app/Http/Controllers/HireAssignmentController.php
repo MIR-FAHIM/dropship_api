@@ -251,7 +251,7 @@ class HireAssignmentController extends FreelanceController
         if ($changes) {
             $this->tellDropshipper($hire, $this->adminId($request), 'Your request was updated', "ResellerBrain corrected \"{$hire->title}\". "
                 . ($this->money()->waitsForDropshipper($hire) ? 'The total is waiting for your yes.' : ($this->needsPriceAnswer($hire) ? 'The price is waiting for your yes.' : 'Please have a look.')));
-            if ($ownPrice || array_diff_key($changes, ['dollar_rate' => 1, 'service_charge' => 1, 'preferred_time' => 1])) { // the expert does not know these
+            if ($ownPrice || array_diff_key($changes, ['dollar_rate' => 1, 'service_charge' => 1, 'service_charge_percent' => 1, 'preferred_time' => 1])) { // the expert does not know these
                 $this->notifyExpert($hire, $this->adminId($request), 'Job details changed', "The details of \"{$hire->title}\" changed. Please have a look.");
             }
         }

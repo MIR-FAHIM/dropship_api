@@ -76,7 +76,7 @@ class ExpertPricing
     }
 
     /**
-     * The price of one job: with the dollar rate and the service charge an admin set for it (HireForm: dollar_rate, service_charge).
+     * The price of one job: with the dollar rate and the service charge an admin set for it (HireForm: dollar_rate, service_charge or service_charge_percent).
      * The charge is what the dropshipper gives. The expert gets their own charge from it, but never more than the dropshipper gives.
      * list_fee keeps the normal charge, to go back to it.
      */
@@ -88,11 +88,15 @@ class ExpertPricing
         }
         $full = ($full['list_fee'] ?? []) + $full;
         unset($full['list_fee']);
-        $charge = HireForm::charge($details);
+        $usd = HireForm::totalUsd($details);
+        $percent = HireForm::percent($details);
+        // A percent is of the ad cost the dropshipper gives, in whole taka, rounded up like the other charges.
+        $charge = $percent === null ? HireForm::charge($details)
+            : (float) ceil(round(ceil(round($usd * $full['dollar_rate'], 2)) * $percent / 100, 2));
         if ($charge === null) {
             return $full;
         }
-        $own = self::estimate(self::forExpert($full), HireForm::totalUsd($details))['fee'] ?? 0.0;
+        $own = self::estimate(self::forExpert($full), $usd)['fee'] ?? 0.0;
         $list = array_intersect_key($full, ['fee_model' => 1, 'base_fee' => 1, 'fee' => 1, 'slabs' => 1]);
 
         return ['fee_model' => 'flat', 'base_fee' => min($own, $charge), 'fee' => $charge, 'slabs' => [], 'list_fee' => $list] + $full;
