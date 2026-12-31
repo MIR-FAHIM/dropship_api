@@ -73,7 +73,7 @@ class HireProgress
             $key = 'check_spend'; // before the job can be closed, and while someone else is asked for something
             [$step, $who] = self::KEYS[$key];
         }
-        $steps = HireMoney::billable($hire) ? ['request', 'expert', 'money', 'work', 'finish'] : ['request', 'expert', 'work', 'finish'];
+        $steps = $hire->details ? ['request', 'expert', 'money', 'work', 'finish'] : ['request', 'expert', 'work', 'finish'];
         $next = ['key' => $key, 'step' => $step, 'who' => $who, 'steps' => $steps];
         if ($amount !== null) {
             $next['amount'] = $amount;

@@ -90,7 +90,7 @@ class HireExpertsTest extends TestCase
         $this->assertExpertStaysHidden($list, 'The list');
 
         $s = $list->json('data.services.0');
-        $this->assertSame(['id', 'expert_id', 'skill', 'title', 'short_description', 'description', 'cover_image', 'proof_image', 'stats', 'open_request'], array_keys($s));
+        $this->assertSame(['id', 'expert_id', 'skill', 'title', 'short_description', 'description', 'cover_image', 'proof_image', 'stats', 'open_request', 'ad_form'], array_keys($s));
         $this->assertSame('Purchase campaign by •••', $s['title']);
         $this->assertSame('marketer-services/x/cover.png', $s['cover_image']);
         $this->assertSame('marketer-services/x/proof.png', $s['proof_image']);

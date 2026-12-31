@@ -2,6 +2,7 @@
 
 namespace App\Service;
 
+use App\Http\Controllers\AdExpertController;
 use App\Models\FreelanceHire as Hire;
 use App\Models\MarketerProfile;
 use App\Models\PartnerProductRequirement as Sourcing;
@@ -16,6 +17,7 @@ use Illuminate\Validation\ValidationException;
 /**
  * The full hire form for ad experts: campaign, page, product, video, budget, experience.
  * Kept in freelance_hires.details. What an expert may see of it: forExpert().
+ * dollar_rate: only an admin can set it. The final rate the dropshipper gives per dollar in this job; null: the expert's normal price.
  */
 class HireForm
 {
@@ -34,31 +36,36 @@ class HireForm
 
     /**
      * Checks the form and returns only the known fields.
+     * $expert: whose platforms and lowest budget count. An admin edits with $admin = true: only the budget is required
+     * (older requests have no form at all), no lowest budget, and without $expert every platform.
      * $before: the saved form when an admin edits it; its product may have gone off sale since.
      *
      * @throws ValidationException
      */
-    public static function validate(array $input, MarketerProfile $expert, int $dropshipperId, ?array $before = null): array
+    public static function validate(array $input, ?MarketerProfile $expert, int $dropshipperId, ?array $before = null, bool $admin = false): array
     {
         foreach (['page_link', 'website_url', 'video_link'] as $k) {
             $link = trim((string) (is_scalar($input[$k] ?? null) ? $input[$k] : ''));
             $input[$k] = $link === '' ? null : (preg_match('~^[a-z][a-z0-9+.\-]*:~i', $link) ? $link : "https://{$link}");
         }
+        $must = $admin ? 'nullable' : 'required';
+        $platforms = $expert || !$admin ? ($expert?->platforms ?: ['facebook']) : AdExpertController::PLATFORMS;
+        $lowest = max(1, (float) $expert?->min_daily_budget_usd);
         $data = Validator::make($input, [
-            'platform' => ['required', Rule::in($expert->platforms ?: ['facebook'])],
+            'platform' => ['required', Rule::in($admin && $before ? [...$platforms, $before['platform']] : $platforms)],
             'campaign' => ['required', Rule::in(self::CAMPAIGNS)],
-            'page_link' => ['required', 'url:http,https', 'max:300'],
-            'website_url' => ['required_if:campaign,purchase', 'nullable', 'url:http,https', 'max:300'],
-            'category' => ['required', Rule::in(MarketerProfile::NICHES)],
-            'product_id' => ['required_without:sourcing_id', 'nullable', 'integer'],
+            'page_link' => [$must, 'url:http,https', 'max:300'],
+            'website_url' => [...($admin ? [] : ['required_if:campaign,purchase']), 'nullable', 'url:http,https', 'max:300'],
+            'category' => [$must, Rule::in(MarketerProfile::NICHES)],
+            'product_id' => [...($admin ? [] : ['required_without:sourcing_id']), 'nullable', 'integer'],
             'sourcing_id' => ['nullable', 'integer'],
-            'video' => ['required', Rule::in(self::VIDEOS)],
-            'video_link' => ['required_if:video,link', 'nullable', 'url:http,https', 'max:500'],
-            'daily_budget_usd' => ['required', 'numeric', 'min:' . max(1, (float) $expert->min_daily_budget_usd), 'max:1000'],
+            'video' => [$must, Rule::in(self::VIDEOS)],
+            'video_link' => [...($admin ? [] : ['required_if:video,link']), 'nullable', 'url:http,https', 'max:500'],
+            'daily_budget_usd' => ['required', 'numeric', $admin ? 'min:0.01' : "min:{$lowest}", 'max:1000'],
             'days' => ['required', 'integer', 'min:1', 'max:90'],
-            'experience' => ['required', Rule::in(self::EXPERIENCE)],
+            'experience' => [$must, Rule::in(self::EXPERIENCE)],
             'experience_note' => ['nullable', 'string', 'max:500'],
-        ], [
+        ] + ($admin ? ['dollar_rate' => ['nullable', 'numeric', 'min:1', 'max:1000']] : []), [
             'platform.in' => 'This expert does not work on that platform.',
             'page_link.required' => 'Give the link of your page.',
             'page_link.url' => 'The page link is not correct.',
@@ -67,7 +74,9 @@ class HireForm
             'product_id.required_without' => 'Choose a product, or one of your sourcing requests.',
             'video_link.required_if' => 'Give the link of your video.',
             'video_link.url' => 'The video link is not correct.',
-            'daily_budget_usd.min' => 'The lowest daily budget for this expert is $:min.',
+            'daily_budget_usd.required' => 'Write the daily budget in dollars.',
+            'daily_budget_usd.min' => $admin ? 'Write the daily budget in dollars.' : 'The lowest daily budget for this expert is $:min.',
+            'days.required' => 'Write how many days the ads run.',
         ])->validate();
 
         $productId = !empty($data['product_id']) ? (int) $data['product_id'] : null;
@@ -82,7 +91,7 @@ class HireForm
             }
             $name = $product->name;
             $hasVideo = self::hasVideo($product);
-        } else {
+        } elseif ($sourcingId || !$admin) {
             $same = $before && (int) ($before['sourcing_id'] ?? 0) === $sourcingId;
             $request = Sourcing::where('partner_id', $dropshipperId)->where('requester_type', Sourcing::REQUESTER_DROPSHIPPER)
                 ->when(!$same, fn ($q) => $q->whereNotIn('status', [Sourcing::STATUS_REJECTED, Sourcing::STATUS_WITHDRAWN]))->find($sourcingId);
@@ -91,26 +100,32 @@ class HireForm
             }
             $name = $request->product_name;
         }
-        if ($data['video'] === 'product' && !$hasVideo) {
+        if (($data['video'] ?? null) === 'product' && !$hasVideo) {
             throw ValidationException::withMessages(['video' => ['This product has no video. Give a video link, or say that a video is needed.']]);
         }
 
         return [
             'platform' => $data['platform'],
             'campaign' => $data['campaign'],
-            'page_link' => $data['page_link'],
+            'page_link' => $data['page_link'] ?? null,
             'website_url' => $data['website_url'] ?? null,
-            'category' => $data['category'],
+            'category' => $data['category'] ?? null,
             'product_id' => $productId,
             'sourcing_id' => $sourcingId,
             'product_name' => $name,
-            'video' => $data['video'],
-            'video_link' => $data['video'] === 'link' ? $data['video_link'] : null,
+            'video' => $data['video'] ?? null,
+            'video_link' => ($data['video'] ?? null) === 'link' ? ($data['video_link'] ?? null) : null,
             'daily_budget_usd' => round((float) $data['daily_budget_usd'], 2),
             'days' => (int) $data['days'],
-            'experience' => $data['experience'],
+            'experience' => $data['experience'] ?? null,
             'experience_note' => trim((string) ($data['experience_note'] ?? '')) ?: null,
-        ];
+        ] + ($admin ? ['dollar_rate' => array_key_exists('dollar_rate', $input) ? self::rate($data) : self::rate($before)] : []);
+    }
+
+    /** The dollar rate an admin set for this job, or null: the expert's normal price. */
+    public static function rate(?array $details): ?float
+    {
+        return isset($details['dollar_rate']) ? round((float) $details['dollar_rate'], 2) : null;
     }
 
     public static function hasVideo(Product $product): bool
@@ -149,13 +164,13 @@ class HireForm
             $details = array_diff_key($details, array_flip(self::AFTER_ACCEPT));
         }
 
-        return array_diff_key($details, ['sourcing_id' => 1]);
+        return array_diff_key($details, ['sourcing_id' => 1, 'dollar_rate' => 1]); // the rate would show our markup
     }
 
     /** The product to advertise. Never who supplies it or what it costs us. */
     public static function product(?array $details, bool $full): ?array
     {
-        if (!$details) {
+        if (!$details || (empty($details['product_id']) && empty($details['sourcing_id']))) {
             return null;
         }
         if (!empty($details['product_id'])) {
@@ -191,10 +206,14 @@ class HireForm
         $lines = ["*ResellerBrain: নতুন কাজ #{$hire->id}*", $hire->title];
         if ($d) {
             $usd = self::totalUsd($d);
-            $lines[] = 'প্রোডাক্ট: ' . $d['product_name'];
+            if ($d['product_name']) {
+                $lines[] = 'প্রোডাক্ট: ' . $d['product_name'];
+            }
             $lines[] = 'ক্যাম্পেইন: ' . ($d['campaign'] === 'purchase' ? 'পারচেজ' : 'মেসেজ') . ' (' . ucfirst($d['platform']) . ')';
             $lines[] = "বাজেট: \${$d['daily_budget_usd']} × {$d['days']} দিন = \${$usd}";
-            $lines[] = 'ভিডিও: ' . ($d['video'] === 'needed' ? 'বানাতে হবে' : 'আছে');
+            if ($d['video']) {
+                $lines[] = 'ভিডিও: ' . ($d['video'] === 'needed' ? 'বানাতে হবে' : 'আছে');
+            }
             if ($price) {
                 $e = ExpertPricing::estimate($price, $usd);
                 $lines[] = "আপনার রেট: \$1 = ৳{$price['dollar_rate']}, সার্ভিস চার্জ ৳{$e['fee']}";

@@ -112,6 +112,14 @@ class FreelanceController extends Controller
         }
         $partner = $expert?->user ?? $service->partner;
         $skill = $expert ? 'ad_marketer' : ($service->skill ?? $partner->marketerProfile->skills[0] ?? 'other');
+        // Ad work asked for through a service: the website sends the full form too. The mobile app does not yet; the admin adds it then.
+        if ($service && $skill === 'ad_marketer' && $request->filled('details')) {
+            try {
+                $details = HireForm::validate((array) $request->input('details'), $partner->marketerProfile, $request->user()->id);
+            } catch (ValidationException $e) {
+                return $this->invalid($e);
+            }
+        }
         $title = $expert ? "Ad expert: {$expert->display_name}" : $service->title;
         $me = $request->user();
         $hire = DB::transaction(function () use ($me, $service, $expert, $partner, $skill, $title, $data, $details) {
@@ -554,7 +562,7 @@ class FreelanceController extends Controller
         if ($hire->money_status === Hire::MONEY_SETTLED) {
             return $this->failed('The money of this job is settled, so its status stays.', 422);
         }
-        if (HireMoney::billable($hire) && (($status === Hire::STATUS_ACTIVE && !$this->money()->agreed($hire)) || ($status === Hire::STATUS_COMPLETED && !$this->money()->canSpend($hire)))) {
+        if ($hire->details && (($status === Hire::STATUS_ACTIVE && !$this->money()->agreed($hire)) || ($status === Hire::STATUS_COMPLETED && !$this->money()->canSpend($hire)))) {
             return $this->failed($hire->assign_status === Hire::ASSIGN_ACCEPTED ? 'The dropshipper has not agreed to the total yet.' : 'Give the job to an expert first.', 422);
         }
         $closes = in_array($status, [Hire::STATUS_COMPLETED, Hire::STATUS_DECLINED], true);
@@ -851,10 +859,10 @@ class FreelanceController extends Controller
                 : ['id' => $hire->service_id, 'title' => $hire->title, 'cover_image' => $hire->service->cover_image]),
             'contact_unlocked' => $unlocked,
             // Base rate and markup are for admins; the dropshipper sees the final price, the expert of an older job neither.
-            'quote' => match ($viewer) { 'admin' => $hire->quote, 'dropshipper' => ExpertPricing::forDropshipper($hire->quote), default => null },
+            'quote' => !$hire->quote && !$hire->details ? null : match ($viewer) { 'admin' => $this->jobPrice($hire), 'dropshipper' => ExpertPricing::forDropshipper($this->jobPrice($hire)), default => null },
             'details' => $hire->details,
             'product' => HireForm::product($hire->details, $viewer === 'admin'),
-            'estimate' => ExpertPricing::estimate(ExpertPricing::forDropshipper($hire->quote), HireForm::totalUsd($hire->details)),
+            'estimate' => ExpertPricing::estimate(ExpertPricing::forDropshipper($this->jobPrice($hire)), HireForm::totalUsd($hire->details)),
             'price_offer' => $viewer === 'dropshipper' && $this->needsPriceAnswer($hire) ? $this->priceOffer($hire) : null,
             'money' => match ($viewer) { 'dropshipper' => $this->money()->forDropshipper($hire), 'admin' => $this->money()->forAdmin($hire, $this->isAccountsAdmin(request())), default => null },
             'updates' => $this->thread($hire, $viewer === 'dropshipper' ? FreelanceHireUpdate::THREAD_DROPSHIPPER : null),
@@ -922,12 +930,23 @@ class FreelanceController extends Controller
         return $hire->assign_status === Hire::ASSIGN_PRICE && in_array($hire->status, Hire::OPEN_STATUSES, true);
     }
 
-    /** The other expert's price, for the dropshipper to agree to. */
+    /**
+     * Price of an ad job as it stands: the price kept with the request (or, when there is none, the expert's price of today),
+     * with the dollar rate an admin set for this job. Nothing is agreed by it.
+     */
+    protected function jobPrice(Hire $hire): ?array
+    {
+        $profile = $hire->skill === 'ad_marketer' ? $hire->freelancer?->marketerProfile : null;
+
+        return ExpertPricing::withRate($hire->quote ?? ($profile ? ExpertPricing::full($profile) : null), HireForm::rate($hire->details));
+    }
+
+    /** The price for the dropshipper to agree to: of another expert, or a new price for the same one. */
     protected function priceOffer(Hire $hire): array
     {
         $price = ExpertPricing::forDropshipper($hire->offer['quote']);
 
-        return ['title' => $hire->offer['title'], 'quote' => $price, 'estimate' => ExpertPricing::estimate($price, HireForm::totalUsd($hire->details))];
+        return ['title' => $hire->offer['title'], 'same_expert' => (int) $hire->offer['freelancer_id'] === (int) $hire->freelancer_id, 'quote' => $price, 'estimate' => ExpertPricing::estimate($price, HireForm::totalUsd($hire->details))];
     }
 
     /** Who has the job, the offer that waits, the history and a text for WhatsApp. Admins only. */
@@ -940,8 +959,9 @@ class FreelanceController extends Controller
             'assign_note' => $hire->assign_note,
             'asked_expert' => $hire->requested_expert_id ? (($u = User::find($hire->requested_expert_id)) ? ($u->business_name ?: $u->name) : null) : null,
             'offer' => $hire->offer ? ['expert' => $offered ? ($offered->business_name ?: $offered->name) : null, 'quote' => $hire->offer['quote'],
-                'estimate' => $this->priceOffer($hire)['estimate']] : null,
-            'expert_estimate' => ExpertPricing::estimate(ExpertPricing::forExpert($hire->quote), HireForm::totalUsd($hire->details)),
+                'same_expert' => $this->priceOffer($hire)['same_expert'], 'estimate' => $this->priceOffer($hire)['estimate']] : null,
+            'job_price' => $this->jobPrice($hire), // for the edit form, also before the request has a budget
+            'expert_estimate' => ExpertPricing::estimate(ExpertPricing::forExpert($this->jobPrice($hire)), HireForm::totalUsd($hire->details)),
             'whatsapp_text' => HireForm::whatsappText($hire, new ExpertPublicText($hire->dropshipper)),
             'history' => $hire->logs()->with('user:id,name,business_name')->latest('id')->limit(50)->get()
                 ->map(fn ($l) => ['id' => $l->id, 'action' => $l->action, 'data' => $l->data, 'created_at' => $l->created_at, 'by' => $l->user?->business_name ?: $l->user?->name]),
@@ -992,6 +1012,7 @@ class FreelanceController extends Controller
             'proof_image' => $s->proof_image,
             'stats' => ['avg_rating' => $stats['avg_rating'], 'reviews' => $stats['reviews'], 'completed' => $stats['completed']],
             'open_request' => $open ? ['id' => $open->id, 'status' => $open->status] : null,
+            'ad_form' => $s->skill === 'ad_marketer' ? ['platforms' => $p->platforms ?: ['facebook'], 'min_daily_budget_usd' => $p->min_daily_budget_usd] : null, // limits of the full form
         ];
     }
 

@@ -261,8 +261,6 @@ class HireJobFlowTest extends TestCase
     {
         $id = $this->send()->json('data.id');
         $rafi = MarketerProfile::where('user_id', $this->rafi->id);
-        $rafi->update(['min_daily_budget_usd' => 20]);
-        $this->assign($id, $this->rafi)->assertUnprocessable();
         $rafi->update(['min_daily_budget_usd' => 1, 'platforms' => json_encode(['google'])]);
         $this->assign($id, $this->rafi)->assertUnprocessable();
         $rafi->update(['platforms' => json_encode(['facebook']), 'freelance_verified_at' => null]);
@@ -278,7 +276,7 @@ class HireJobFlowTest extends TestCase
         $id = $this->send()->json('data.id');
         $details = FreelanceHire::find($id)->details;
         $save = fn (array $d, string $brief = 'I want 20 orders a day.') => $this->putJson("/api/admin/freelance/hires/{$id}/form", ['brief' => $brief, 'details' => $d + $details], $this->h($this->admin));
-        $save(['daily_budget_usd' => 1])->assertUnprocessable()->assertJsonValidationErrors('daily_budget_usd');
+        $save(['daily_budget_usd' => 0])->assertUnprocessable()->assertJsonValidationErrors('daily_budget_usd');
         $this->product->update(['published' => 0]); // gone off sale: the saved product may stay
         $save(['daily_budget_usd' => 8])->assertOk()->assertJsonPath('data.details.daily_budget_usd', 8)->assertJsonPath('data.estimate.usd', 80);
         $log = $this->getJson("/api/admin/freelance/hires/{$id}", $this->h($this->admin))->json('data.history.0');

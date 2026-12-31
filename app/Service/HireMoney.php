@@ -41,7 +41,8 @@ class HireMoney
         $price = ExpertPricing::forDropshipper($hire->quote);
         $usd = HireForm::totalUsd($hire->details);
         $spends = $this->spends($hire)->where('status', '!=', Spend::REJECTED);
-        $before = $spends->where('user_id', '!=', (int) $hire->freelancer_id); // an earlier marketer's spend, at that marketer's rate
+        // Spend of an earlier marketer, or from before the rate was changed, keeps its own rate.
+        $before = $spends->filter(fn (Spend $s) => (int) $s->user_id !== (int) $hire->freelancer_id || abs($s->dollar_rate - $price['dollar_rate']) >= 0.001);
         $left = max(0, $usd - $before->sum('usd'));
         $ads = $before->sum('charge') + ceil(round($left * $price['dollar_rate'], 2));
         $ads = round(max($ads, $spends->sum('charge')), 2);

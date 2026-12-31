@@ -58,6 +58,23 @@ class ExpertPricing
         ];
     }
 
+    /**
+     * The same price with another dollar rate for one job (set by an admin: what the dropshipper gives per dollar).
+     * The expert's own rate stays, so only ResellerBrain's part changes. list_dollar_rate keeps the normal rate, for null: back to it.
+     */
+    public static function withRate(?array $full, ?float $rate): ?array
+    {
+        if ($full === null) {
+            return null;
+        }
+        $normal = (float) ($full['list_dollar_rate'] ?? $full['dollar_rate']);
+        unset($full['list_dollar_rate']);
+        $full['dollar_rate'] = $rate ?? $normal;
+        $full['dollar_markup'] = round($full['dollar_rate'] - $full['base_dollar_rate'], 2);
+
+        return $rate === null ? $full : $full + ['list_dollar_rate' => $normal];
+    }
+
     /** Only the prices a dropshipper may see: no base rate, no markup. */
     public static function forDropshipper(?array $full): ?array
     {
