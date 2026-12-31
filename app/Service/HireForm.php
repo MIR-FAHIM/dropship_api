@@ -17,7 +17,7 @@ use Illuminate\Validation\ValidationException;
 /**
  * The full hire form for ad experts: campaign, page, product, video, budget, experience.
  * Kept in freelance_hires.details. What an expert may see of it: forExpert().
- * dollar_rate: only an admin can set it. The final rate the dropshipper gives per dollar in this job; null: the expert's normal price.
+ * dollar_rate, service_charge: only an admin can set them. What the dropshipper gives in this job, final; null: the expert's normal price.
  */
 class HireForm
 {
@@ -65,7 +65,7 @@ class HireForm
             'days' => ['required', 'integer', 'min:1', 'max:90'],
             'experience' => [$must, Rule::in(self::EXPERIENCE)],
             'experience_note' => ['nullable', 'string', 'max:500'],
-        ] + ($admin ? ['dollar_rate' => ['nullable', 'numeric', 'min:1', 'max:1000']] : []), [
+        ] + ($admin ? ['dollar_rate' => ['nullable', 'numeric', 'min:1', 'max:1000'], 'service_charge' => ['nullable', 'numeric', 'min:0', 'max:1000000']] : []), [
             'platform.in' => 'This expert does not work on that platform.',
             'page_link.required' => 'Give the link of your page.',
             'page_link.url' => 'The page link is not correct.',
@@ -119,13 +119,22 @@ class HireForm
             'days' => (int) $data['days'],
             'experience' => $data['experience'] ?? null,
             'experience_note' => trim((string) ($data['experience_note'] ?? '')) ?: null,
-        ] + ($admin ? ['dollar_rate' => array_key_exists('dollar_rate', $input) ? self::rate($data) : self::rate($before)] : []);
+        ] + ($admin ? [
+            'dollar_rate' => self::rate(array_key_exists('dollar_rate', $input) ? $data : $before),
+            'service_charge' => self::charge(array_key_exists('service_charge', $input) ? $data : $before),
+        ] : []);
     }
 
     /** The dollar rate an admin set for this job, or null: the expert's normal price. */
     public static function rate(?array $details): ?float
     {
         return isset($details['dollar_rate']) ? round((float) $details['dollar_rate'], 2) : null;
+    }
+
+    /** The service charge an admin set for this job (0 is a charge too), or null: the expert's normal one. */
+    public static function charge(?array $details): ?float
+    {
+        return isset($details['service_charge']) ? round((float) $details['service_charge'], 2) : null;
     }
 
     public static function hasVideo(Product $product): bool
@@ -144,8 +153,9 @@ class HireForm
     {
         $changes = [];
         foreach ($new as $k => $v) {
-            if (($old[$k] ?? null) != $v) {
-                $changes[$k] = [$old[$k] ?? null, $v];
+            $was = $old[$k] ?? null;
+            if ($was != $v || is_numeric($was) !== is_numeric($v)) { // empty and 0 are not the same
+                $changes[$k] = [$was, $v];
             }
         }
 
@@ -164,7 +174,7 @@ class HireForm
             $details = array_diff_key($details, array_flip(self::AFTER_ACCEPT));
         }
 
-        return array_diff_key($details, ['sourcing_id' => 1, 'dollar_rate' => 1]); // the rate would show our markup
+        return array_diff_key($details, ['sourcing_id' => 1, 'dollar_rate' => 1, 'service_charge' => 1]); // they would show our markup
     }
 
     /** The product to advertise. Never who supplies it or what it costs us. */

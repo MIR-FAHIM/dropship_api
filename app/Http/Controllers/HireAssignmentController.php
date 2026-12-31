@@ -205,7 +205,7 @@ class HireAssignmentController extends FreelanceController
 
     /**
      * PUT /admin/freelance/hires/{id}/form {brief, budget_note, preferred_time, details} — edit the request; the history keeps old and new.
-     * An older ad request without a form gets one here. details.dollar_rate: the final rate for this job, see editedPrice().
+     * An older ad request without a form gets one here. details.dollar_rate and details.service_charge: final for this job, see editedPrice().
      * Locked money is never changed by an edit: the dropshipper has to agree to the new total first (HireMoney).
      */
     public function saveForm(Request $request, int $id): JsonResponse
@@ -218,7 +218,8 @@ class HireAssignmentController extends FreelanceController
             ]);
             $new = ['brief' => trim($data['brief']), 'budget_note' => trim((string) ($data['budget_note'] ?? '')) ?: null,
                 'preferred_time' => trim((string) ($data['preferred_time'] ?? '')) ?: null];
-            [$error, $changes] = DB::transaction(function () use ($request, $id, $new) {
+            $ownPrice = false; // the expert's own part of the price changed
+            [$error, $changes] = DB::transaction(function () use ($request, $id, $new, &$ownPrice) {
                 $hire = Hire::lockForUpdate()->find($id);
                 if (!$hire || !$hire->isViaAdmin()) {
                     return ['Hire not found', []];
@@ -232,7 +233,9 @@ class HireAssignmentController extends FreelanceController
                 }
                 $changes = HireForm::diff($hire->only(array_keys($new)), $new) + ($details ? HireForm::diff($hire->details ?? [], $details) : []);
                 if ($changes) {
+                    $before = ExpertPricing::forExpert($hire->quote);
                     $hire->update($new + ['details' => $details] + $this->editedPrice($hire, $details));
+                    $ownPrice = $before != ExpertPricing::forExpert($hire->quote);
                     $this->log($hire, $this->adminId($request), 'edited', $changes);
                 }
 
@@ -248,7 +251,7 @@ class HireAssignmentController extends FreelanceController
         if ($changes) {
             $this->tellDropshipper($hire, $this->adminId($request), 'Your request was updated', "ResellerBrain corrected \"{$hire->title}\". "
                 . ($this->money()->waitsForDropshipper($hire) ? 'The total is waiting for your yes.' : ($this->needsPriceAnswer($hire) ? 'The price is waiting for your yes.' : 'Please have a look.')));
-            if (array_diff_key($changes, ['dollar_rate' => 1, 'preferred_time' => 1])) { // the expert knows neither of them
+            if ($ownPrice || array_diff_key($changes, ['dollar_rate' => 1, 'service_charge' => 1, 'preferred_time' => 1])) { // the expert does not know these
                 $this->notifyExpert($hire, $this->adminId($request), 'Job details changed', "The details of \"{$hire->title}\" changed. Please have a look.");
             }
         }
@@ -272,7 +275,7 @@ class HireAssignmentController extends FreelanceController
         if (!$price) {
             throw ValidationException::withMessages(['dollar_rate' => ['This expert has no price yet. Ask them to finish the ad expert profile, or take the job back first.']]);
         }
-        $price = ExpertPricing::withRate($price, HireForm::rate($details));
+        $price = ExpertPricing::forJob($price, $details);
         if ($low = $this->rateTooLow($price)) {
             throw ValidationException::withMessages(['dollar_rate' => [$low]]);
         }
@@ -357,14 +360,14 @@ class HireAssignmentController extends FreelanceController
         FreelanceHireUpdate::create(['hire_id' => $hire->id, 'user_id' => $userId, 'author_role' => $role, 'thread' => FreelanceHireUpdate::THREAD_EXPERT, 'body' => $body]);
     }
 
-    /** The expert already on the request keeps its price; for anyone else, the price of today. The admin's rate for this job goes on top. */
+    /** The expert already on the request keeps its price; for anyone else, the price of today. The admin's rate and charge for this job go on top. */
     private function quoteFor(Hire $hire, User $expert): ?array
     {
         if ($hire->skill !== 'ad_marketer') {
             return null;
         }
 
-        return ExpertPricing::withRate($hire->quote && $expert->id === (int) $hire->freelancer_id ? $hire->quote : ExpertPricing::full($expert->marketerProfile), HireForm::rate($hire->details));
+        return ExpertPricing::forJob($hire->quote && $expert->id === (int) $hire->freelancer_id ? $hire->quote : ExpertPricing::full($expert->marketerProfile), $hire->details);
     }
 
     private function priceDiffers(Hire $hire, ?array $quote): bool

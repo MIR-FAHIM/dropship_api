@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\ActForExpert;
 use App\Models\AppSetting;
 use App\Models\FreelanceHire as Hire;
 use App\Models\MarketerProfile as Profile;
@@ -428,6 +429,9 @@ class AdExpertController extends Controller
 
     private function tellAdmins(User $from, string $title, string $text): void
     {
+        if (ActForExpert::admin()) {
+            return; // an admin did it
+        }
         $this->notifications->createAdminNotifications(['title' => $title, 'subtitle' => ($from->business_name ?: $from->name) . " {$text}", 'created_by' => $from->id,
             'is_seen' => false, 'type' => 'freelance', 'is_active' => true, 'image' => null, 'module' => 'freelance']);
     }

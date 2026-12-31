@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\ActForExpert;
 use App\Models\FreelanceHire as Hire;
 use App\Models\FreelanceHirePayment;
 use App\Models\FreelanceHireSpend;
@@ -287,7 +288,7 @@ class FreelanceController extends Controller
         $firstListing = $profile->isDirty('freelance_listed') && $profile->freelance_listed && !$profile->freelance_verified_at;
         $profile->save();
 
-        if ($firstListing) {
+        if ($firstListing && !ActForExpert::admin()) {
             $u = $request->user();
             $this->notifications->createAdminNotifications([
                 'title' => 'Freelancer waiting for verification', 'subtitle' => ($u->business_name ?: $u->name) . ' wants to be listed for hire.',
@@ -932,13 +933,13 @@ class FreelanceController extends Controller
 
     /**
      * Price of an ad job as it stands: the price kept with the request (or, when there is none, the expert's price of today),
-     * with the dollar rate an admin set for this job. Nothing is agreed by it.
+     * with the dollar rate and service charge an admin set for this job. Nothing is agreed by it.
      */
     protected function jobPrice(Hire $hire): ?array
     {
         $profile = $hire->skill === 'ad_marketer' ? $hire->freelancer?->marketerProfile : null;
 
-        return ExpertPricing::withRate($hire->quote ?? ($profile ? ExpertPricing::full($profile) : null), HireForm::rate($hire->details));
+        return ExpertPricing::forJob($hire->quote ?? ($profile ? ExpertPricing::full($profile) : null), $hire->details);
     }
 
     /** The price for the dropshipper to agree to: of another expert, or a new price for the same one. */
@@ -970,6 +971,9 @@ class FreelanceController extends Controller
 
     protected function log(Hire $hire, ?int $by, string $action, array $data = []): void
     {
+        if ($admin = ActForExpert::admin()) {
+            [$by, $data] = [$admin->id, $data + ['for_expert' => true]];
+        }
         $hire->logs()->create(['user_id' => $by, 'action' => $action, 'data' => $data ?: null]);
     }
 
@@ -1155,6 +1159,9 @@ class FreelanceController extends Controller
 
     protected function notifyAdmins(?int $from, string $title, string $text, ?Hire $hire = null): void
     {
+        if (ActForExpert::admin()) {
+            return; // an admin did it
+        }
         $this->notifications->createAdminNotifications([
             'title' => $title, 'subtitle' => $text, 'created_by' => $from, 'link' => '/admin-panel/freelance' . ($hire ? "?open={$hire->id}" : ''),
             'is_seen' => false, 'type' => 'freelance', 'is_active' => true, 'image' => null, 'module' => 'freelance',

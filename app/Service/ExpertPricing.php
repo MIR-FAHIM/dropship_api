@@ -75,6 +75,29 @@ class ExpertPricing
         return $rate === null ? $full : $full + ['list_dollar_rate' => $normal];
     }
 
+    /**
+     * The price of one job: with the dollar rate and the service charge an admin set for it (HireForm: dollar_rate, service_charge).
+     * The charge is what the dropshipper gives. The expert gets their own charge from it, but never more than the dropshipper gives.
+     * list_fee keeps the normal charge, to go back to it.
+     */
+    public static function forJob(?array $full, ?array $details): ?array
+    {
+        $full = self::withRate($full, HireForm::rate($details));
+        if ($full === null) {
+            return null;
+        }
+        $full = ($full['list_fee'] ?? []) + $full;
+        unset($full['list_fee']);
+        $charge = HireForm::charge($details);
+        if ($charge === null) {
+            return $full;
+        }
+        $own = self::estimate(self::forExpert($full), HireForm::totalUsd($details))['fee'] ?? 0.0;
+        $list = array_intersect_key($full, ['fee_model' => 1, 'base_fee' => 1, 'fee' => 1, 'slabs' => 1]);
+
+        return ['fee_model' => 'flat', 'base_fee' => min($own, $charge), 'fee' => $charge, 'slabs' => [], 'list_fee' => $list] + $full;
+    }
+
     /** Only the prices a dropshipper may see: no base rate, no markup. */
     public static function forDropshipper(?array $full): ?array
     {

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\ActForExpert;
 use App\Models\FreelanceHire as Hire;
 use App\Models\FreelanceHirePayment as Payment;
 use App\Models\FreelanceHireSpend as Spend;
@@ -52,6 +53,9 @@ class HireMoneyController extends FreelanceController
             return $this->refused($e);
         }
         $me = $request->user();
+        if (ActForExpert::admin()) { // the spend stands under the expert's name, so the history keeps who added it
+            $this->log($hire, null, 'spend_added', ['usd' => $spend->usd]);
+        }
         $this->notifyAdmins($me->id, 'Ad spend to check', ($me->business_name ?: $me->name) . " added \${$spend->usd} for \"{$hire->title}\".", $hire);
 
         return $this->ok('Ad spend added. ResellerBrain will check it.', $this->hireDetail($hire->fresh(), 'freelancer'), 201);

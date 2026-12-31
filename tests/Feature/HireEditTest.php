@@ -283,4 +283,114 @@ class HireEditTest extends TestCase
         $this->assertEquals(['platforms' => ['facebook'], 'min_daily_budget_usd' => 2],
             $this->getJson('/api/dropshipper/freelance/services', $this->h($this->dropshipper))->json('data.services.0.ad_form'));
     }
+
+    private function act(User $expert, string $method, string $path, array $body = [], ?User $by = null)
+    {
+        return $this->json($method, "/api/admin/freelance/experts/{$expert->id}/act/{$path}", $body, $this->h($by ?? $this->admin));
+    }
+
+    public function test_the_admin_sets_the_service_charge_of_one_job_also_to_zero(): void
+    {
+        $this->recharge(1000);
+        $id = $this->oldRequest();
+        $this->edit($id, ['service_charge' => -1])->assertUnprocessable()->assertJsonValidationErrors('service_charge');
+        $this->edit($id)->assertOk()->assertJsonPath('data.estimate.total', 636);
+        $a = $this->change($id, ['service_charge' => 0])->assertOk()->json('data');
+        $this->assertEquals([620, 580, [null, 0]], [$a['estimate']['total'], $a['expert_estimate']['total'], $a['history'][0]['data']['service_charge']]); // empty to 0 is a change
+        $this->change($id, ['service_charge' => null])->assertOk()->assertJsonPath('data.estimate.total', 636);
+        $this->change($id, ['service_charge' => 0])->assertOk();
+
+        $this->assign($id, $this->shihab)->assertOk();
+        $this->price($id, ['agree' => true, 'total' => 620])->assertOk();
+        $job = $this->getJson("/api/marketer/freelance/hires/{$id}", $this->h($this->shihab))->assertOk();
+        $this->assertEquals([0, 580], [$job->json('data.quote.fee'), $job->json('data.estimate.total')]);
+        $this->assertStringNotContainsString('service_charge', $job->getContent());
+        $this->assertStringNotContainsString('list_fee', $job->getContent());
+        $this->assertStringNotContainsString('list_fee', json_encode($this->mine($id)));
+        $this->accept($id);
+        $this->agree($id, 620)->assertOk();
+        $this->setStatus($id, 'active')->assertOk();
+        $this->check($id, $this->spend($id, 4)->json('data.money.spends.0.id'))->assertOk();
+
+        // A higher charge waits for the dropshipper's yes. The expert keeps their own 15 of it.
+        $this->change($id, ['service_charge' => 50])->assertOk()->assertJsonPath('data.money.need.total', 670);
+        $this->setStatus($id, 'completed')->assertUnprocessable();
+        $this->agree($id, 670)->assertOk();
+        // A lower one counts at once.
+        $this->change($id, ['service_charge' => 10])->assertOk();
+        $m = $this->setStatus($id, 'completed')->assertOk()->json('data.money');
+        $this->assertEquals([620, 10, 590, 40], [$m['charged_ads'], $m['charged_fee'], $m['accounts'][0]['earned'], $m['income']]);
+        $this->assertEquals(370, $this->wallet()['available_balance']);
+    }
+
+    public function test_a_job_charge_replaces_the_steps_and_the_steps_come_back(): void
+    {
+        $full = ['fee_model' => 'slab', 'base_dollar_rate' => 145, 'dollar_rate' => 150, 'dollar_markup' => 5, 'base_fee' => null, 'fee' => null,
+            'slabs' => [['up_to_usd' => 100, 'base_fee' => 200, 'fee' => 210], ['up_to_usd' => null, 'base_fee' => 500, 'fee' => 525]]];
+        $d = ['daily_budget_usd' => 50, 'days' => 4, 'service_charge' => 300]; // $200: the second step
+        $p = ExpertPricing::forJob($full, $d);
+        $this->assertEquals(['flat', 300, 300, []], [$p['fee_model'], $p['fee'], $p['base_fee'], $p['slabs']]);
+        $this->assertEquals([600, 500], [ExpertPricing::forJob($p, ['service_charge' => 600] + $d)['fee'], ExpertPricing::forJob($p, ['service_charge' => 600] + $d)['base_fee']]);
+        $this->assertEquals($full, ExpertPricing::forJob($p, ['service_charge' => null] + $d));
+    }
+
+    public function test_the_admin_does_the_steps_of_an_expert(): void
+    {
+        $this->recharge(1000);
+        $id = $this->oldRequest();
+        $this->edit($id)->assertOk();
+        $this->assign($id, $this->shihab)->assertOk();
+        $this->price($id, ['agree' => true])->assertOk();
+        $this->act($this->rafi, 'POST', "hires/{$id}/accept")->assertNotFound(); // not his job
+        $this->act($this->shihab, 'POST', "hires/{$id}/accept", [], $this->dropshipper)->assertForbidden();
+        $this->act($this->shihab, 'POST', "hires/{$id}/accept", [], $this->shihab)->assertForbidden();
+        $before = Notification::where('title', 'Expert accepted the job')->count();
+        $this->act($this->shihab, 'POST', "hires/{$id}/accept")->assertOk();
+        $this->assertSame($before, Notification::where('title', 'Expert accepted the job')->count()); // the admin knows
+        $log = FreelanceHire::find($id)->logs()->latest('id')->first();
+        $this->assertSame(['accepted', $this->admin->id, true], [$log->action, $log->user_id, $log->data['for_expert']]);
+        $this->assertTrue($this->told($this->shihab, 'ResellerBrain updated your job'));
+        $this->assertTrue($this->told($this->dropshipper, 'Your expert is ready'));
+
+        $file = ['usd' => 4, 'spent_on' => now('Asia/Dhaka')->toDateString(), 'image' => UploadedFile::fake()->image('s.png')];
+        $this->act($this->shihab, 'POST', "hires/{$id}/spends", $file)->assertUnprocessable(); // money is not locked yet
+        $this->agree($id, 636)->assertOk();
+        $this->setStatus($id, 'active')->assertOk();
+        $this->act($this->shihab, 'POST', "hires/{$id}/spends", $file)->assertCreated();
+        $spend = \App\Models\FreelanceHireSpend::firstOrFail();
+        $this->assertSame([$this->shihab->id, 'pending'], [(int) $spend->user_id, $spend->status]);
+        $this->assertSame($this->admin->id, FreelanceHire::find($id)->logs()->where('action', 'spend_added')->value('user_id'));
+        $this->act($this->shihab, 'POST', "hires/{$id}/done")->assertOk();
+        $this->check($id, $spend->id)->assertOk();
+        $this->setStatus($id, 'completed')->assertOk();
+    }
+
+    public function test_the_admin_edits_the_profile_prices_and_services_of_an_expert(): void
+    {
+        $body = ['display_name' => 'Shihab', 'experience_years' => 3, 'platforms' => ['facebook'], 'tracking' => [], 'capabilities' => [], 'niche' => 'fashion_beauty', 'campaign_type' => MarketerProfile::CAMPAIGN_TYPES[0],
+            'fee_model' => 'flat', 'fee_flat' => 0, 'base_dollar_rate' => 145, 'min_daily_budget_usd' => 2, 'launch_hours_min' => 24, 'launch_hours_max' => 48];
+        $manager = User::factory()->create(['user_type' => 'admin', 'role' => 'product manager', 'banned' => 0]);
+        $manager->forceFill(['user_type' => 'product manager'])->save();
+        foreach ([$this->dropshipper, $this->shihab, $manager] as $other) {
+            $this->act($this->shihab, 'PUT', 'ad-profile', $body, $other)->assertForbidden();
+        }
+        $this->act($this->dropshipper, 'PUT', 'ad-profile', $body)->assertNotFound(); // only experts
+        $this->act($this->shihab, 'PUT', 'ad-profile', $body)->assertOk()->assertJsonPath('data.profile.fee_flat', 0);
+        $this->assertTrue($this->told($this->shihab, 'ResellerBrain updated your profile'));
+        $this->assertFalse(Notification::where('title', 'Ad expert changed the price')->exists());
+        $this->assertEquals(0, ExpertPricing::full(MarketerProfile::where('user_id', $this->shihab->id)->first())['fee']);
+        $this->assertEquals(15, MarketerProfile::where('user_id', $this->rafi->id)->value('fee_flat'));
+
+        $this->act($this->shihab, 'PUT', 'profile', ['headline' => 'Ads for small shops', 'bio' => 'Runs ads for small shops in Bangladesh.', 'skills' => ['ad_marketer'], 'freelance_listed' => false])
+            ->assertOk()->assertJsonPath('data.freelance_listed', false);
+        $this->act($this->shihab, 'POST', 'services', ['title' => 'Purchase ads', 'short_description' => 'Ads for shops', 'description' => 'We set up the ads and send a report.', 'skill' => 'ad_marketer', 'cover_image' => UploadedFile::fake()->image('c.png', 1280, 720)])->assertCreated();
+        $service = MarketerService::firstOrFail();
+        $this->assertSame([$this->shihab->id, 'pending'], [(int) $service->user_id, $service->images_status]);
+        $this->act($this->rafi, 'DELETE', "services/{$service->id}")->assertNotFound();
+        $this->act($this->shihab, 'PATCH', "services/{$service->id}/status", ['status' => 'paused'])->assertOk();
+        $this->act($this->shihab, 'POST', 'proofs', ['kind' => 'spend', 'account_no' => 1, 'image' => UploadedFile::fake()->image('p.png')])->assertCreated();
+        $proof = \App\Models\MarketerProof::firstOrFail();
+        $this->assertSame($this->shihab->id, (int) $proof->user_id);
+        $this->act($this->shihab, 'DELETE', "proofs/{$proof->id}")->assertOk();
+    }
 }

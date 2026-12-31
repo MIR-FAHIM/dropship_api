@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\ActForExpert;
 use App\Models\FreelanceHire as Hire;
 use App\Models\MarketerProfile;
 use App\Models\MarketerService as Service;
@@ -228,6 +229,9 @@ class MarketerServiceController extends Controller
 
     private function askReview(Request $request, Service $service): void
     {
+        if (ActForExpert::admin()) {
+            return; // an admin did it
+        }
         $u = $request->user();
         app(\App\Service\NotificationService::class)->createAdminNotifications([
             'title' => 'Service pictures to check', 'subtitle' => ($u->business_name ?: $u->name) . ": {$service->title}", 'created_by' => $u->id,

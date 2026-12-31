@@ -169,7 +169,12 @@ class HireMoney
         if ($completed && $ads <= 0) {
             $this->stop('There is no approved ad spend. Ask the marketer to add it, or stop the job instead.');
         }
-        $fee = $completed ? round($hire->locked_fee, 2) : 0.0;
+        // A lower charge set after the lock counts at once, a higher one only after the dropshipper's yes.
+        $feeNow = $hire->quote && $hire->money ? (float) ExpertPricing::estimate(ExpertPricing::forDropshipper($hire->quote), $hire->money['usd'])['fee'] : $hire->locked_fee;
+        if ($completed && $feeNow > $hire->locked_fee + 0.009) {
+            $this->stop('The dropshipper has not agreed to the new service charge yet.');
+        }
+        $fee = $completed ? round(min($feeNow, $hire->locked_fee), 2) : 0.0;
         $locked = $hire->lockedTotal();
         User::lockForUpdate()->findOrFail($hire->dropshipper_id);
         foreach (['hire_ads' => [$ads, 'Ad cost'], 'hire_fee' => [$fee, 'Service charge']] as $type => [$amount, $label]) {

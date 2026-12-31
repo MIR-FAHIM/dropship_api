@@ -179,6 +179,25 @@ Route::prefix('admin/freelance')->middleware('admin')->group(function () {
         Route::post('/hires/{id}/payments', [\App\Http\Controllers\HireMoneyController::class, 'addPayment'])->whereNumber('id');
         Route::delete('/hires/{id}/payments/{paymentId}', [\App\Http\Controllers\HireMoneyController::class, 'voidPayment'])->whereNumber(['id', 'paymentId']);
     });
+    // Everything an expert does in the marketer panel, done by an admin for them (ActForExpert)
+    Route::prefix('experts/{expert}/act')->whereNumber('expert')->middleware(\App\Http\Middleware\ActForExpert::class)->group(function () {
+        Route::post('/hires/{id}/accept', [\App\Http\Controllers\FreelanceController::class, 'accept'])->whereNumber('id');
+        Route::post('/hires/{id}/done', [\App\Http\Controllers\HireAssignmentController::class, 'workDone'])->whereNumber('id');
+        Route::middleware('admin:accounts')->group(function () {
+            Route::post('/hires/{id}/spends', [\App\Http\Controllers\HireMoneyController::class, 'addSpend'])->whereNumber('id');
+            Route::get('/profile', [\App\Http\Controllers\FreelanceController::class, 'myListing']);
+            Route::put('/profile', [\App\Http\Controllers\FreelanceController::class, 'saveListing']);
+            Route::get('/ad-profile', [\App\Http\Controllers\AdExpertController::class, 'mine']);
+            Route::put('/ad-profile', [\App\Http\Controllers\AdExpertController::class, 'save']);
+            Route::post('/proofs', [\App\Http\Controllers\AdExpertController::class, 'addProof']);
+            Route::delete('/proofs/{id}', [\App\Http\Controllers\AdExpertController::class, 'deleteProof'])->whereNumber('id');
+            Route::get('/services', [\App\Http\Controllers\MarketerServiceController::class, 'index']);
+            Route::post('/services', [\App\Http\Controllers\MarketerServiceController::class, 'store']);
+            Route::post('/services/{id}', [\App\Http\Controllers\MarketerServiceController::class, 'update'])->whereNumber('id');
+            Route::patch('/services/{id}/status', [\App\Http\Controllers\MarketerServiceController::class, 'setStatus'])->whereNumber('id');
+            Route::delete('/services/{id}', [\App\Http\Controllers\MarketerServiceController::class, 'destroy'])->whereNumber('id');
+        });
+    });
     // Give the job to an expert, correct the form
     Route::get('/hires/{id}/experts', [\App\Http\Controllers\HireAssignmentController::class, 'candidates'])->whereNumber('id');
     Route::post('/hires/{id}/assign', [\App\Http\Controllers\HireAssignmentController::class, 'assign'])->whereNumber('id');
