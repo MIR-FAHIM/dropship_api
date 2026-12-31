@@ -29,11 +29,12 @@ use Illuminate\Support\Facades\DB;
  * What Claude can look up for an admin: the whole business, read-only. Money figures come from the same services
  * as the admin panel. Left out everywhere: customers' names, phones and addresses on orders, all phone numbers and
  * emails, bank and transaction numbers, notes on orders. Chats, leads, tickets, KYC and marketers: AdminPeopleTools.
- * Potential dropshippers: PotentialDropshipperTools.
+ * Potential dropshippers: PotentialDropshipperTools. Ad jobs of the marketers, with the guide: AdJobTools.
  */
 class AdminConnectorTools
 {
     use ConnectorToolSet;
+    use AdJobTools;
     use AdminPeopleTools;
     use PotentialDropshipperTools;
 
@@ -194,7 +195,7 @@ class AdminConnectorTools
                 ],
                 'rules' => ['period' => ['nullable', 'in:day,week,month'], 'date' => ['nullable', 'date_format:Y-m-d']],
             ],
-        ] + $this->potentialTools($page, $pageRule, $dates, $dateRules) + $this->peopleTools($page, $pageRule);
+        ] + $this->adJobTools($page, $pageRule, $dates, $dateRules) + $this->potentialTools($page, $pageRule, $dates, $dateRules) + $this->peopleTools($page, $pageRule);
     }
 
     private function businessSummary(array $input): array

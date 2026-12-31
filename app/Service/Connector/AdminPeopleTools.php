@@ -121,7 +121,7 @@ trait AdminPeopleTools
             'get_marketer' => [
                 'method' => 'getMarketer',
                 'title' => 'Get one marketer',
-                'description' => 'One marketer with their clients and those clients\' orders, services, sourcing requests and hires.',
+                'description' => 'One marketer with their clients and those clients\' orders, services, sourcing requests and hires; which papers (NID and others) are checked, given or missing, badges, price, and what admins did in their account. Their ad jobs: list_ad_jobs.',
                 'properties' => ['marketer_id' => $id('id from list_marketers.')],
                 'required' => ['marketer_id'],
                 'rules' => ['marketer_id' => ['required', 'integer', 'min:1']],
@@ -369,7 +369,7 @@ trait AdminPeopleTools
             ])->all(),
             'sourcing_requests_by_status' => $this->countBy(PartnerProductRequirement::where('partner_id', $user->id), 'status'),
             'hires_by_status' => $this->countBy(FreelanceHire::where('freelancer_id', $user->id), 'status'),
-        ];
+        ] + $this->marketerSafety($user);
     }
 
     private function marketers()

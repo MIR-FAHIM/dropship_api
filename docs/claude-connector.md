@@ -38,7 +38,7 @@ Supplier names and prices, customers' phone numbers and addresses, staff notes. 
 **Address:** `https://apidropship.resellerbrain.com/public/api/mcp-admin`. Page in the admin panel: **Claude AI** (`/admin-panel/claude-ai`).
 
 Read-only look-ups over the whole business: orders, cash flow, who will give money to whom, dropshippers, products and
-stock, CarryBee problems, activity, who opened products without ordering, potential dropshippers with an update report (`PotentialDropshipperTools`), WhatsApp chats, leads, support tickets, KYC status and marketers (`AdminPeopleTools`). Same code for the sign-in, but its own keys, people and tools (`ConnectorAudience`,
+stock, CarryBee problems, activity, who opened products without ordering, potential dropshippers with an update report (`PotentialDropshipperTools`), WhatsApp chats, leads, support tickets, KYC status and marketers (`AdminPeopleTools`), ad jobs of the marketers (`AdJobTools`: guide, list, one job, report). Same code for the sign-in, but its own keys, people and tools (`ConnectorAudience`,
 `AdminConnectorTools`). A key of one address never works on the other.
 
 **Who can connect:** an active `admin` or `superadmin` who was added on the server. An empty list means nobody.
@@ -48,13 +48,18 @@ stock, CarryBee problems, activity, who opened products without ordering, potent
 3. In Claude, add the address and sign in with the admin login, password and the app's 6-digit code (works once).
 4. `php artisan connector:admin-remove admin@email` stops it.
 
+`ad_jobs_guide` sends `resources/guides/ad-jobs-admin.md` with today's settings and what waits now. When a page, a button or a
+rule of the ad jobs changes, change that file too. The next step of a job comes from `HireProgress`, the money from `HireMoney`.
+After new tools are deployed: `php artisan optimize:clear`, connect again in Claude and start a new chat.
+
 - Only Claude's own return address gets a code, not programs on a computer.
 - The connection ends after 14 days without use, after 90 days in any case, with a new password, or when the account
   is no longer an active admin on the list. 30 look-ups a minute.
 - `connector_admin_logs` keeps every sign-in, refused sign-in and look-up (tool and search words) for 180 days; the
   latest 50 are on the page.
 - Never sent: customers' names, phones and addresses from orders, phone and email fields, bank and transaction numbers,
-  notes on orders and chats, CarryBee keys, KYC files, their names and the numbers on them, chat photos and files.
+  notes on orders and chats, CarryBee keys, KYC files, their names and the numbers on them, chat photos and files, marketers'
+  papers, bank accounts, payment slips, ad screenshots and Facebook page links.
 - Chats, leads, tickets and notes are sent as text after `PrivateText`: numbers of 10 digits or more, emails, passwords
   and codes are replaced. A person's name or address typed inside a sentence can not be recognised and is sent.
 - Reading a chat from Claude does not mark it as read.

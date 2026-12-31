@@ -10,6 +10,12 @@ use App\Models\ConnectorAdminLog;
 use App\Models\ConnectorGrant;
 use App\Models\DeliveryAssignedInfo;
 use App\Models\DocumentKyc;
+use App\Models\FreelanceHire;
+use App\Models\FreelanceHirePayment;
+use App\Models\FreelanceHireReport;
+use App\Models\FreelanceHireSpend;
+use App\Models\MarketerDocument;
+use App\Models\WalletTopup;
 use App\Models\Lead;
 use App\Models\LeadActivity;
 use App\Models\MarketerClient;
@@ -268,12 +274,13 @@ class ClaudeAdminConnectorTest extends TestCase
     public function test_every_tool_only_reads_and_shows_no_private_data(): void
     {
         [$chat, $lead, $marketer] = $this->people();
+        $jobs = $this->adJobs($marketer);
         $key = $this->keys()['access_token'];
         $tools = $this->rpc($key, 'tools/list')->assertOk()->json('result.tools');
-        $this->assertCount(21, $tools);
+        $this->assertCount(25, $tools);
         \App\Models\PotentialDropshipper::create(['user_id' => $this->quiet->id, 'status' => 'follow_up', 'follow_up_on' => '2026-12-23', 'contacted_at' => now(), 'note' => 'Call 01722 222 222 after five', 'updated_by' => $this->boss->id]);
         $args = ['get_order' => ['order_number' => 'ORD-DONE'], 'cash_flow' => ['from' => '2026-10-01'], 'activity_report' => ['period' => 'month'],
-            'read_whatsapp_chat' => ['chat_id' => $chat->id], 'get_lead' => ['lead_id' => $lead->id], 'get_marketer' => ['marketer_id' => $marketer->id]];
+            'read_whatsapp_chat' => ['chat_id' => $chat->id], 'get_lead' => ['lead_id' => $lead->id], 'get_marketer' => ['marketer_id' => $marketer->id], 'get_ad_job' => ['job_id' => $jobs[0]->id], 'list_ad_jobs' => ['show' => 'all']];
         $writes = [];
         DB::listen(function ($q) use (&$writes) {
             if (!preg_match('/^\s*(select|pragma)/i', $q->sql)) {
@@ -283,7 +290,7 @@ class ClaudeAdminConnectorTest extends TestCase
         foreach ($tools as $tool) {
             $this->assertTrue($tool['annotations']['readOnlyHint']);
             $text = json_encode($this->tool($key, $tool['name'], $args[$tool['name']] ?? []), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            foreach (['BUYERNAME', '01788888888', 'HOUSE 5', '0171111', '0172', '0173', '@example.test', 'SECRETKEY', 'TRX99', 'STAFFNOTE', 'owe', '018999', '1990123', 'hunter2', '23.78', 'nid-front', 'FILEPATH', '@mail.test', 'wa.me', 'RAWJSON', 'CHATNOTE', '০১৮'] as $private) {
+            foreach (['BUYERNAME', '01788888888', 'HOUSE 5', '0171111', '0172', '0173', '@example.test', 'SECRETKEY', 'TRX99', 'STAFFNOTE', 'owe', '018999', '1990123', 'hunter2', '23.78', 'nid-front', 'FILEPATH', '@mail.test', 'wa.me', 'secretpage', 'shotfile', '5544332211', 'RAWJSON', 'CHATNOTE', '০১৮'] as $private) {
                 $this->assertStringNotContainsString($private, $text, "{$tool['name']} shows {$private}");
             }
         }
@@ -344,6 +351,54 @@ class ClaudeAdminConnectorTest extends TestCase
         $one = $this->tool($key, 'get_marketer', ['marketer_id' => $marketer->id]);
         $this->assertSame(['Seller One', 1, 1], [$one['clients'][0]['name'], $one['clients'][0]['orders_with_this_marketer'], $one['clients'][0]['delivered']]);
         $this->toolError($key, 'get_marketer', ['marketer_id' => $this->seller->id]);
+    }
+
+    public function test_ad_jobs_from_the_guide_to_the_report(): void
+    {
+        [, , $marketer] = $this->people();
+        [$run, $closed, $new] = $this->adJobs($marketer);
+        $key = $this->keys()['access_token'];
+
+        $this->assertStringContainsString('ad_jobs_guide', $this->rpc($key, 'initialize')->json('result.instructions'));
+        $guide = $this->tool($key, 'ad_jobs_guide');
+        $this->assertStringContainsString('Give to an expert', $guide['guide']);
+        $this->assertSame(['bKash', '0%'], [$guide['settings_today']['recharge_charges'][0]['method'], $guide['settings_today']['recharge_charges'][0]['charge']]);
+        $this->assertSame(['check_spend', 'pay', 'assign'], array_column($guide['waiting_now']['jobs_that_need_the_admin']['jobs'], 'next_step'));
+
+        // Lists: open jobs, and closed ones where the marketer still gets money.
+        $list = $this->tool($key, 'list_ad_jobs');
+        $this->assertSame([$new->id, $closed->id, $run->id], array_column($list['jobs'], 'id'));
+        $this->assertEquals(['step' => 'pay', 'who' => 'admin', 'do' => $list['jobs'][1]['next']['do'], 'amount' => 1600], $list['jobs'][1]['next']);
+        $this->assertSame(['2026-12-20'], $list['jobs'][2]['days_without_results']);
+        foreach ([['show' => 'running'], ['show' => 'missing_results'], ['next_step' => 'check_spend'], ['search' => 'rice cook'], ['product_id' => 1, 'show' => 'running'], ['dropshipper_id' => $this->seller->id, 'show' => 'running']] as $filter) {
+            $this->assertSame([$run->id], array_column($this->tool($key, 'list_ad_jobs', $filter)['jobs'], 'id'), json_encode($filter));
+        }
+        $this->assertSame([$closed->id], array_column($this->tool($key, 'list_ad_jobs', ['show' => 'closed'])['jobs'], 'id'));
+        $this->assertSame(2, $this->tool($key, 'list_ad_jobs', ['show' => 'all', 'marketer_id' => $marketer->id])['total_found']);
+        $this->toolError($key, 'list_ad_jobs', ['show' => 'nope']);
+
+        $one = $this->tool($key, 'get_ad_job', ['job_id' => $run->id]);
+        $this->assertEquals([150, 140, 7500, 2100, 20, 25], [$one['price']['dropshipper_pays_per_dollar'], $one['price']['expert_gets_per_dollar'], $one['money']['locked_for_ads'], $one['money']['locked_service_charge'], $one['money']['approved_ad_spend_usd'], $one['money']['ad_budget_left_usd']]);
+        $this->assertEquals([2800, 1000, 1800, 0], [$one['money']['marketers'][0]['earned_until_now'], $one['money']['marketers'][0]['received'], $one['money']['marketers'][0]['resellerbrain_will_give'], $one['money']['marketers'][0]['marketer_will_give_back']]);
+        $this->assertEquals([2, false, 30, 15, 2, 3], [$one['daily_results']['days_with_results'], $one['daily_results']['checked'], $one['daily_results']['spend_usd'], $one['daily_results']['results'], $one['daily_results']['usd_per_result'], $one['daily_results']['roas']]);
+        $this->assertSame('Ready, call [number hidden]', $one['messages_latest_first'][0]['text']);
+        $this->toolError($key, 'get_ad_job', ['job_id' => 999]);
+
+        $report = $this->tool($key, 'ad_jobs_report');
+        $this->assertSame(['from' => '2026-12-17', 'to' => '2026-12-23'], $report['period']);
+        $in = $report['in_period'];
+        $this->assertEquals(['usd' => 30, 'dropshippers_give' => 4500, 'marketers_get' => 4200], $in['approved_ad_spend']);
+        $this->assertEquals(['jobs' => 1, 'taken_from_wallets_for_ads' => 1500, 'taken_from_wallets_service_charge' => 210, 'resellerbrain_income' => 110], $in['jobs_closed_with_money']);
+        $this->assertEquals([1000, 10500, 200, 500], [$in['given_to_marketers'], $in['recharges']['into_wallets'], $in['recharges']['charges_kept_by_resellerbrain'], $in['recharges']['collected_outside_the_website']]);
+        $this->assertEquals([$run->id, 30, 15], [$report['daily_results_by_job'][0]['job_id'], $report['daily_results_by_job'][0]['spend_usd'], $report['daily_results_by_job'][0]['results']]);
+        $this->assertEquals([1, 9600, 1, 1], [$report['now']['running_jobs'], $report['now']['money_locked_in_wallets'], $report['now']['daily_results_to_check'], $report['now']['marketers_with_papers_to_check']]);
+        $before = $this->tool($key, 'ad_jobs_report', ['from' => '2026-12-01', 'to' => '2026-12-10']);
+        $this->assertEquals([0, 0, []], [$before['in_period']['approved_ad_spend']['usd'], $before['in_period']['recharges']['into_wallets'], $before['daily_results_by_job']]);
+        $this->assertEquals(0, $this->tool($key, 'ad_jobs_report', ['dropshipper_id' => $this->quiet->id])['in_period']['given_to_marketers']);
+
+        $one = $this->tool($key, 'get_marketer', ['marketer_id' => $marketer->id]);
+        $this->assertSame([false, 'approved', 'pending', 'not given'], [$one['identity_checked'], $one['papers'][0]['status'], $one['papers'][1]['status'], $one['papers'][2]['status']]);
+        $this->assertEquals(['active' => 1, 'completed' => 1], $one['ad_jobs_by_status']);
     }
 
     public function test_summary_orders_and_dropshippers(): void
@@ -655,6 +710,37 @@ class ClaudeAdminConnectorTest extends TestCase
     {
         return array_merge(['client_id' => 'claude', 'redirect_uri' => self::CALLBACK, 'response_type' => 'code', 'code_challenge_method' => 'S256', 'state' => 'S1',
             'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', self::VERIFIER, true)), '+/', '-_'), '='), 'resource' => url('api/mcp-admin')], $change);
+    }
+
+    /** A running job ($50 at 150, the marketer gets 140), a finished one still to pay, and a new request. */
+    private function adJobs(User $marketer): array
+    {
+        $quote = ['base_dollar_rate' => 140, 'dollar_markup' => 10, 'dollar_rate' => 150, 'fee_model' => 'flat', 'fee_markup_percent' => 5, 'base_fee' => 2000, 'fee' => 2100, 'slabs' => []];
+        $details = ['platform' => 'facebook', 'campaign' => 'purchase', 'page_link' => 'https://fb.com/secretpage', 'product_id' => 1, 'product_name' => 'Rice Cooker', 'daily_budget_usd' => 5, 'days' => 10];
+        $base = ['mode' => 'admin', 'skill' => 'ad_marketer', 'title' => 'Facebook ads', 'brief' => 'Call 01722222222', 'details' => $details, 'quote' => $quote, 'dropshipper_id' => $this->seller->id];
+        $agreed = Carbon::parse('2026-12-19 06:00:00');
+        $run = FreelanceHire::create($base + ['freelancer_id' => $marketer->id, 'status' => 'active', 'assign_status' => 'accepted', 'accepted_at' => $agreed, 'last_update_at' => now(),
+            'money_status' => 'locked', 'locked_ads' => 7500, 'locked_fee' => 2100, 'money' => ['usd' => 50, 'dollar_rate' => 150, 'agreed_at' => $agreed->toIso8601String()]]);
+        $closed = FreelanceHire::create(['details' => ['daily_budget_usd' => 10, 'days' => 1, 'product_name' => 'Old Lamp'] + $details, 'quote' => ['base_fee' => 200, 'fee' => 210] + $quote] + $base + ['freelancer_id' => $marketer->id, 'status' => 'completed', 'assign_status' => 'accepted',
+            'accepted_at' => $agreed, 'completed_at' => now()->subDay(), 'settled_at' => now()->subDay(), 'money_status' => 'settled', 'locked_ads' => 1500, 'locked_fee' => 210, 'charged_ads' => 1500, 'charged_fee' => 210,
+            'money' => ['usd' => 10, 'dollar_rate' => 150, 'agreed_at' => $agreed->toIso8601String()]]);
+        $new = FreelanceHire::create(['dropshipper_id' => $this->quiet->id, 'details' => ['product_name' => 'Old Lamp'] + $details] + $base + ['freelancer_id' => $this->user('marketer', ['name' => 'Second Ads'])->id, 'status' => 'requested']);
+        foreach ([[$run, 20, 'approved', '2026-12-21'], [$run, 5, 'pending', '2026-12-22'], [$closed, 10, 'approved', '2026-12-21']] as [$job, $usd, $status, $day]) {
+            FreelanceHireSpend::create(['hire_id' => $job->id, 'user_id' => $marketer->id, 'usd' => $usd, 'dollar_rate' => 150, 'base_rate' => 140, 'charge' => $usd * 150, 'cost' => $usd * 140,
+                'spent_on' => $day, 'image' => 'shotfile.png', 'note' => 'card 5544332211', 'status' => $status]);
+        }
+        foreach ([['2026-12-21', 20, 10, 2, 'approved'], ['2026-12-22', 10, 5, 5, 'pending'], ['2026-12-20', 99, 99, 9, 'rejected']] as [$day, $usd, $results, $roas, $status]) {
+            FreelanceHireReport::create(['hire_id' => $run->id, 'user_id' => $marketer->id, 'report_date' => $day, 'images' => ['shotfile.png'], 'note' => 'mail ad@mail.test', 'spend_usd' => $usd, 'results' => $results, 'roas' => $roas, 'status' => $status]);
+        }
+        FreelanceHirePayment::create(['hire_id' => $run->id, 'marketer_id' => $marketer->id, 'direction' => 'out', 'amount' => 1000, 'method' => 'bank', 'trx_id' => 'TRX99A', 'slip' => 'shotfile.pdf', 'paid_at' => now()]);
+        $run->updates()->create(['user_id' => $marketer->id, 'author_role' => 'freelancer', 'thread' => 'expert', 'body' => 'Ready, call 01899999997']);
+        WalletTopup::create(['user_id' => $this->seller->id, 'amount' => 10000, 'charge' => 200, 'charge_rule' => '2%', 'payment_method' => 'bkash', 'trx_id' => 'TRX99B', 'status' => 'approved', 'approved_at' => now()]);
+        WalletTopup::create(['user_id' => $this->seller->id, 'hire_id' => $run->id, 'amount' => 500, 'payment_method' => 'cash', 'collected_outside' => true, 'trx_id' => 'TRX99C', 'status' => 'approved', 'approved_at' => now()]);
+        foreach (['nid_front' => 'approved', 'nid_back' => 'pending'] as $type => $status) {
+            MarketerDocument::create(['user_id' => $marketer->id, 'type' => $type, 'file' => 'shotfile.jpg', 'status' => $status]);
+        }
+
+        return [$run, $closed, $new];
     }
 
     private function signIn(string $login, string $otp, array $change = []): TestResponse
