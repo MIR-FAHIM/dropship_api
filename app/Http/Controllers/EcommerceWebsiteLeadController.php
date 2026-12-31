@@ -95,6 +95,9 @@ class EcommerceWebsiteLeadController extends Controller
             $query = EcommerceWebsiteLead::with(['user:id,name,phone,email', 'contactedBy:id,name'])
                 ->latest();
 
+            if ($request->filled('id')) { // one lead, opened from a notification
+                $query->whereKey((int) $request->get('id'));
+            }
             if ($request->filled('status')) {
                 $query->where('status', $request->get('status'));
             }

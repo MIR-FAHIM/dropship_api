@@ -69,6 +69,7 @@ class NotificationController extends Controller
 		try {
 			$perPage = (int) ($request->get('per_page', 20));
 			$notifications = Notification::latest()->paginate($perPage);
+			app(\App\Service\AdminNotificationLinks::class)->attach($notifications->getCollection());
 
 			return response()->json([
 				'status' => 'success',

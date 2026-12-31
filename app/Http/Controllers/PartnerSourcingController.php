@@ -157,6 +157,9 @@ class PartnerSourcingController extends Controller
         $byRequester($q);
         $status = (string) $request->input('status', 'open');
         $this->filterStatus($q, $status);
+        if ($request->filled('id')) { // one request, opened from a notification
+            $q->whereKey((int) $request->input('id'));
+        }
         if ($request->filled('search')) {
             $s = trim((string) $request->input('search'));
             $q->where(fn ($w) => $w->where('product_name', 'like', "%{$s}%")
