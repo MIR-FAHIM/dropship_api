@@ -36,8 +36,8 @@ class HireProgressTest extends TestCase
         Storage::fake('public');
         $this->withoutMiddleware(ThrottleRequests::class);
         $this->admin = User::factory()->create(['user_type' => 'admin', 'role' => 'admin', 'banned' => 0]);
-        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 140, 2000);
-        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 130, 1000);
+        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 140, 2100);
+        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 130, 1050);
         $this->dropshipper = User::factory()->create(['name' => 'Nabila Rahman', 'user_type' => 'dropshipper', 'banned' => 0, 'business_name' => 'Nabila Fashion House', 'phone' => '01822222222', 'email' => 'nabila@shop.example']);
         $vendor = Vendor::create(['user_id' => User::factory()->create(['user_type' => 'vendor', 'banned' => 0])->id, 'shop_name' => 'Secret Supplier', 'is_active' => 1]);
         $category = Category::create(['name' => 'Gadgets', 'slug' => 'gadgets']);
@@ -181,11 +181,11 @@ class HireProgressTest extends TestCase
         $this->assertSame(['finish:admin', 'finish:admin', 'finish:admin'], $this->next($id));
         $this->setStatus($id, 'completed')->assertOk();
         $this->assertSame(['rate:dropshipper', 'pay:admin', 'pay:admin'], $this->next($id));
-        $this->assertEquals(6200, $this->getJson("/api/admin/freelance/hires/{$id}", $this->h($this->admin))->json('data.next.amount')); // 30 × 140 + 2000
+        $this->assertEquals(4200, $this->getJson("/api/admin/freelance/hires/{$id}", $this->h($this->admin))->json('data.next.amount')); // 30 × 140
         $this->assertNull($this->getJson("/api/dropshipper/freelance/hires/{$id}", $this->h($this->dropshipper))->json('data.next.amount'));
         $this->assertSame([1, 1], $this->counts($this->admin));
 
-        $this->pay($id, 6200)->assertCreated();
+        $this->pay($id, 4200)->assertCreated();
         $this->postJson("/api/dropshipper/freelance/hires/{$id}/review", ['rating' => 5], $this->h($this->dropshipper))->assertOk();
         $this->assertSame(['done:', 'done:', 'done:'], $this->next($id));
         $this->assertSame([0, 0], $this->counts($this->admin));
@@ -304,7 +304,7 @@ class HireProgressTest extends TestCase
         $service = fn (User $u, string $skill) => MarketerService::create(['user_id' => $u->id, 'skill' => $skill, 'title' => "{$skill} work", 'short_description' => 'Short', 'description' => 'Long text',
             'cover_image' => 'c.png', 'images_status' => 'approved', 'status' => 'active'])->id;
         [$ads, $design] = [$service($this->shihab, 'ad_marketer'), $service($this->shihab, 'graphic_designer')];
-        $plain = $this->expert('Tania Akter', 'Leaf Media', 'Tania', 130, 1000);
+        $plain = $this->expert('Tania Akter', 'Leaf Media', 'Tania', 130, 1050);
         MarketerProfile::where('user_id', $plain->id)->update(['base_dollar_rate' => null]); // not finished as an ad expert
         $other = $service($plain, 'ad_marketer');
         $rows = collect($this->getJson('/api/dropshipper/freelance/services', $this->h($this->dropshipper))->assertOk()->json('data.services'))->pluck('expert_id', 'id');

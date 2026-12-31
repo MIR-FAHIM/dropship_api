@@ -40,8 +40,8 @@ class HireMoneyTest extends TestCase
         Storage::fake('public');
         $this->withoutMiddleware(ThrottleRequests::class);
         $this->admin = User::factory()->create(['user_type' => 'admin', 'role' => 'admin', 'banned' => 0]);
-        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 140, 2000);
-        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 130, 1000);
+        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 140, 2100);
+        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 130, 1050);
         $this->dropshipper = User::factory()->create(['name' => 'Nabila Rahman', 'user_type' => 'dropshipper', 'banned' => 0, 'business_name' => 'Nabila Fashion House', 'phone' => '01822222222', 'email' => 'nabila@shop.example']);
         $vendor = Vendor::create(['user_id' => User::factory()->create(['user_type' => 'vendor', 'banned' => 0])->id, 'shop_name' => 'Secret Supplier', 'is_active' => 1]);
         $category = Category::create(['name' => 'Gadgets', 'slug' => 'gadgets']);
@@ -226,17 +226,17 @@ class HireMoneyTest extends TestCase
         $this->postJson("/api/dropshipper/freelance/hires/{$id}/complete", [], $this->h($this->dropshipper))->assertUnprocessable();
         $d = $this->setStatus($id, 'completed')->assertOk()->json('data.money');
 
-        // 40 × 150 + 2100; the marketer gets 40 × 140 + 2000
-        $this->assertEquals([6000, 2100, 1500, 500], [$d['charged_ads'], $d['charged_fee'], $d['unlocked'], $d['income']]);
-        $this->assertEquals([7600, 7600], [$d['accounts'][0]['earned'], $d['accounts'][0]['due']]);
+        // 40 × 150 + 2100; the marketer gets 40 × 140, the charge is ResellerBrain's
+        $this->assertEquals([6000, 2100, 1500, 2500], [$d['charged_ads'], $d['charged_fee'], $d['unlocked'], $d['income']]);
+        $this->assertEquals([5600, 5600], [$d['accounts'][0]['earned'], $d['accounts'][0]['due']]);
         $this->assertEquals([1900, 0, 1900], [$this->wallet()['net_balance'], $this->wallet()['hire_locked'], $this->wallet()['available_balance']]);
         $this->assertSame(['hire_ads', 'hire_fee'], ResellerTransaction::where('trx_type', 'debit')->orderBy('id')->pluck('type')->all());
         $this->setStatus($id, 'active')->assertUnprocessable();
         $this->setStatus($id, 'declined')->assertUnprocessable();
         $this->assertSame(2, ResellerTransaction::where('trx_type', 'debit')->count());
 
-        $this->pay($id, 7601)->assertUnprocessable();
-        $this->pay($id, 7600)->assertCreated()->assertJsonPath('data.money.accounts.0.due', 0);
+        $this->pay($id, 5601)->assertUnprocessable();
+        $this->pay($id, 5600)->assertCreated()->assertJsonPath('data.money.accounts.0.due', 0);
         $this->pay($id, 1)->assertUnprocessable();
         $this->postJson("/api/dropshipper/freelance/hires/{$id}/review", ['rating' => 5], $this->h($this->dropshipper))->assertOk();
     }
@@ -244,7 +244,7 @@ class HireMoneyTest extends TestCase
     public function test_stopped_midway_takes_only_the_ad_cost_and_shows_what_the_marketer_gives_back(): void
     {
         $id = $this->running();
-        $this->pay($id, 9001)->assertUnprocessable(); // 50 × 140 + 2000 is the whole job
+        $this->pay($id, 7001)->assertUnprocessable(); // 50 × 140 is the whole job
         $this->pay($id, 5000)->assertCreated();       // paid before the work
         $spendId = $this->spend($id, 10)->json('data.money.spends.0.id');
 
@@ -313,8 +313,8 @@ class HireMoneyTest extends TestCase
         $d = $this->setStatus($id, 'completed')->assertOk()->json('data.money');
         $this->assertEquals([7100, 1050], [$d['charged_ads'], $d['charged_fee']]);
         $by = collect($d['accounts'])->keyBy('marketer_id');
-        $this->assertEquals([1400, 40 * 130 + 1000], [$by[$this->shihab->id]['earned'], $by[$this->rafi->id]['earned']]);
-        $this->assertEquals(7100 + 1050 - 1400 - 6200, $d['income']);
+        $this->assertEquals([1400, 40 * 130], [$by[$this->shihab->id]['earned'], $by[$this->rafi->id]['earned']]);
+        $this->assertEquals(7100 + 1050 - 1400 - 5200, $d['income']);
     }
 
     public function test_payments_reach_the_cashflow_report_and_a_wrong_one_can_be_removed(): void

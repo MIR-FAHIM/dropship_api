@@ -34,8 +34,11 @@ class AdExpertController extends Controller
     public const TRACKING = ['pixel', 'capi', 'server_side'];
     public const CAPABILITIES = ['product_angle', 'creative_strategy', 'funnel', 'tracking', 'retargeting', 'full_plan'];
 
-    private const DETAILS = ['display_name', 'experience_years', 'platforms', 'tracking', 'capabilities', 'niche', 'campaign_type', 'fee_model', 'fee_flat',
-        'fee_slabs', 'base_dollar_rate', 'min_daily_budget_usd', 'launch_hours_min', 'launch_hours_max', 'scaling_note'];
+    private const DETAILS = ['display_name', 'experience_years', 'platforms', 'tracking', 'capabilities', 'niche', 'campaign_type',
+        'base_dollar_rate', 'min_daily_budget_usd', 'launch_hours_min', 'launch_hours_max', 'scaling_note'];
+
+    /** The service charge of the expert's jobs is ResellerBrain's: only admins see and set it. */
+    private const CHARGE = ['fee_model', 'fee_flat', 'fee_slabs'];
 
     public function __construct(private readonly NotificationService $notifications)
     {
@@ -79,11 +82,6 @@ class AdExpertController extends Controller
                 'capabilities.*' => ['distinct', Rule::in(self::CAPABILITIES)],
                 'niche' => ['required', Rule::in(Profile::NICHES)],
                 'campaign_type' => ['required', Rule::in(Profile::CAMPAIGN_TYPES)],
-                'fee_model' => ['required', Rule::in(['flat', 'slab'])],
-                'fee_flat' => ['nullable', 'required_if:fee_model,flat', 'numeric', 'min:0', 'max:1000000'],
-                'fee_slabs' => ['nullable', 'required_if:fee_model,slab', 'array', 'min:1', 'max:8'],
-                'fee_slabs.*.up_to_usd' => ['nullable', 'numeric', 'min:1', 'max:1000000'],
-                'fee_slabs.*.fee' => ['required', 'numeric', 'min:0', 'max:1000000'],
                 'base_dollar_rate' => ['required', 'numeric', 'min:80', 'max:300'],
                 'min_daily_budget_usd' => ['required', 'numeric', 'min:1', 'max:10000'],
                 'launch_hours_min' => ['required', 'integer', 'min:1', 'max:720'],
@@ -92,14 +90,10 @@ class AdExpertController extends Controller
             ], [
                 'display_name.regex' => 'Write only your first name: one word, letters only.',
                 'launch_hours_max.gte' => 'The longest launch time can not be less than the shortest.',
-                'fee_flat.required_if' => 'Write your service charge.',
-                'fee_slabs.required_if' => 'Add at least one charge step.',
             ]);
             if ($me->business_name && mb_strtolower(trim($me->business_name)) === mb_strtolower($data['display_name'])) {
                 throw ValidationException::withMessages(['display_name' => ['Use your own first name, not your business name.']]);
             }
-            $data['fee_slabs'] = $data['fee_model'] === 'slab' ? $this->slabs($data['fee_slabs']) : null;
-            $data['fee_flat'] = $data['fee_model'] === 'flat' ? round((float) $data['fee_flat'], 2) : null;
         } catch (ValidationException $e) {
             return $this->invalid($e);
         }
@@ -107,7 +101,7 @@ class AdExpertController extends Controller
         $p->fill($data);
         $p->skills = array_values(array_unique([...($p->skills ?? []), 'ad_marketer']));
         $priceChanged = $p->exists && $p->freelance_verified_at && $p->getOriginal('base_dollar_rate') !== null
-            && $p->isDirty(['base_dollar_rate', 'fee_model', 'fee_flat', 'fee_slabs']);
+            && $p->isDirty('base_dollar_rate');
         $p->save();
         if ($priceChanged) {
             $this->tellAdmins($me, 'Ad expert changed the price', "now ৳{$this->num($p->base_dollar_rate)} per dollar before markup. Dropshippers already see the new price.");
@@ -173,26 +167,26 @@ class AdExpertController extends Controller
     /** GET /admin/freelance/pricing */
     public function pricing(): JsonResponse
     {
-        return $this->ok('Markup', ExpertPricing::general());
+        return $this->ok('Prices', ExpertPricing::general());
     }
 
-    /** PUT /admin/freelance/pricing {dollar_markup, fee_markup_percent} — for every expert without their own markup. */
+    /** PUT /admin/freelance/pricing {dollar_markup, service_charge} — for every expert without their own. */
     public function savePricing(Request $request): JsonResponse
     {
         try {
             $data = $request->validate([
                 'dollar_markup' => ['required', 'numeric', 'min:0', 'max:100'],
-                'fee_markup_percent' => ['required', 'numeric', 'min:0', 'max:100'],
+                'service_charge' => ['required', 'numeric', 'min:0', 'max:1000000'],
             ]);
         } catch (ValidationException $e) {
             return $this->invalid($e);
         }
         DB::transaction(function () use ($data, $request) {
             AppSetting::setValue(ExpertPricing::DOLLAR_KEY, (string) round((float) $data['dollar_markup'], 2), $this->adminId($request));
-            AppSetting::setValue(ExpertPricing::FEE_KEY, (string) round((float) $data['fee_markup_percent'], 2), $this->adminId($request));
+            AppSetting::setValue(ExpertPricing::CHARGE_KEY, (string) round((float) $data['service_charge'], 2), $this->adminId($request));
         });
 
-        return $this->ok('Markup saved', ExpertPricing::general());
+        return $this->ok('Prices saved', ExpertPricing::general());
     }
 
     /** GET /admin/freelance/experts/{id} — profile, price with markup, all screenshots and services of one partner. */
@@ -206,7 +200,7 @@ class AdExpertController extends Controller
 
         return $this->ok('Expert', [
             'id' => $user->id, 'name' => $user->name, 'business_name' => $user->business_name, 'banned' => (int) $user->banned,
-            'profile' => $p->only([...self::DETAILS, 'level', 'level_source', 'ad_spend_usd', 'campaigns_run', 'verified_spend_usd', 'dollar_markup', 'fee_markup_percent', 'skills', 'mask_identity']),
+            'profile' => $p->only([...self::DETAILS, ...self::CHARGE, 'level', 'level_source', 'ad_spend_usd', 'campaigns_run', 'verified_spend_usd', 'dollar_markup', 'skills', 'mask_identity']),
             'verified' => $p->freelance_verified_at !== null,
             'missing' => $this->missing($p),
             'price' => ExpertPricing::full($p),
@@ -217,16 +211,26 @@ class AdExpertController extends Controller
         ]);
     }
 
-    /** PATCH /admin/freelance/experts/{id} {dollar_markup, fee_markup_percent, verified_spend_usd} — null markup = the general one. */
+    /** PATCH /admin/freelance/experts/{id} {dollar_markup, fee_model, fee_flat, fee_slabs, verified_spend_usd} — null markup or fee_model = the general one. */
     public function adminSave(Request $request, int $id): JsonResponse
     {
         try {
             $data = $request->validate([
                 'dollar_markup' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
-                'fee_markup_percent' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:100'],
+                'fee_model' => ['sometimes', 'nullable', Rule::in(['flat', 'slab'])],
+                'fee_flat' => ['nullable', 'required_if:fee_model,flat', 'numeric', 'min:0', 'max:1000000'],
+                'fee_slabs' => ['nullable', 'required_if:fee_model,slab', 'array', 'min:1', 'max:8'],
+                'fee_slabs.*.up_to_usd' => ['nullable', 'numeric', 'min:1', 'max:1000000'],
+                'fee_slabs.*.fee' => ['required', 'numeric', 'min:0', 'max:1000000'],
                 'verified_spend_usd' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:1000000000'],
                 'mask_identity' => ['sometimes', 'boolean'],
-            ]);
+            ], ['fee_flat.required_if' => 'Write the service charge.', 'fee_slabs.required_if' => 'Add at least one charge step.']);
+            $charge = array_key_exists('fee_model', $data) ? [
+                'fee_model' => $data['fee_model'],
+                'fee_flat' => $data['fee_model'] === 'flat' ? round((float) $data['fee_flat'], 2) : null,
+                'fee_slabs' => $data['fee_model'] === 'slab' ? $this->slabs($data['fee_slabs']) : null,
+            ] : [];
+            $data = $charge + array_diff_key($data, array_flip(self::CHARGE));
         } catch (ValidationException $e) {
             return $this->invalid($e);
         }

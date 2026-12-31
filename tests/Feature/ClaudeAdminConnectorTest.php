@@ -368,7 +368,7 @@ class ClaudeAdminConnectorTest extends TestCase
         // Lists: open jobs, and closed ones where the marketer still gets money.
         $list = $this->tool($key, 'list_ad_jobs');
         $this->assertSame([$new->id, $closed->id, $run->id], array_column($list['jobs'], 'id'));
-        $this->assertEquals(['step' => 'pay', 'who' => 'admin', 'do' => $list['jobs'][1]['next']['do'], 'amount' => 1600], $list['jobs'][1]['next']);
+        $this->assertEquals(['step' => 'pay', 'who' => 'admin', 'do' => $list['jobs'][1]['next']['do'], 'amount' => 1400], $list['jobs'][1]['next']);
         $this->assertSame(['2026-12-20'], $list['jobs'][2]['days_without_results']);
         foreach ([['show' => 'running'], ['show' => 'missing_results'], ['next_step' => 'check_spend'], ['search' => 'rice cook'], ['product_id' => 1, 'show' => 'running'], ['dropshipper_id' => $this->seller->id, 'show' => 'running']] as $filter) {
             $this->assertSame([$run->id], array_column($this->tool($key, 'list_ad_jobs', $filter)['jobs'], 'id'), json_encode($filter));
@@ -388,7 +388,7 @@ class ClaudeAdminConnectorTest extends TestCase
         $this->assertSame(['from' => '2026-12-17', 'to' => '2026-12-23'], $report['period']);
         $in = $report['in_period'];
         $this->assertEquals(['usd' => 30, 'dropshippers_give' => 4500, 'marketers_get' => 4200], $in['approved_ad_spend']);
-        $this->assertEquals(['jobs' => 1, 'taken_from_wallets_for_ads' => 1500, 'taken_from_wallets_service_charge' => 210, 'resellerbrain_income' => 110], $in['jobs_closed_with_money']);
+        $this->assertEquals(['jobs' => 1, 'taken_from_wallets_for_ads' => 1500, 'taken_from_wallets_service_charge' => 210, 'resellerbrain_income' => 310], $in['jobs_closed_with_money']);
         $this->assertEquals([1000, 10500, 200, 500], [$in['given_to_marketers'], $in['recharges']['into_wallets'], $in['recharges']['charges_kept_by_resellerbrain'], $in['recharges']['collected_outside_the_website']]);
         $this->assertEquals([$run->id, 30, 15], [$report['daily_results_by_job'][0]['job_id'], $report['daily_results_by_job'][0]['spend_usd'], $report['daily_results_by_job'][0]['results']]);
         $this->assertEquals([1, 9600, 1, 1], [$report['now']['running_jobs'], $report['now']['money_locked_in_wallets'], $report['now']['daily_results_to_check'], $report['now']['marketers_with_papers_to_check']]);

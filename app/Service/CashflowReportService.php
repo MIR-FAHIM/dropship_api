@@ -63,7 +63,7 @@ class CashflowReportService
         'dropshipper_profit_payout' => ['out', 'Profit paid directly', 'Order profit sent straight to the dropshipper (payout invoice or direct payment)'],
         'dropshipper_admin_payout' => ['out', 'Wallet payouts by admin', 'Wallet balance paid out by the admin by hand'],
         'marketer_payout' => ['out', 'Marketer commission paid', 'Partner/marketer commission payouts'],
-        'hire_payment' => ['out', 'Marketers paid for ad jobs', 'Ad cost and service charge given to marketers for Hire Experts jobs, minus what they gave back'],
+        'hire_payment' => ['out', 'Marketers paid for ad jobs', 'Ad cost at their own dollar rate, given to marketers for Hire Experts jobs, minus what they gave back'],
     ];
 
     public function __construct(
@@ -487,7 +487,7 @@ class CashflowReportService
             ['key' => 'marketers_due', 'label' => 'Marketer commission not paid', 'amount' => round($marketersOwed, 2),
                 'hint' => 'Commission earned by marketers that is not paid yet.'],
             ['key' => 'hire_marketers_due', 'label' => 'Marketers of ad jobs to be paid', 'amount' => $hires['due'],
-                'hint' => 'Ad cost and service charge of finished ad jobs that marketers have not received yet.'],
+                'hint' => 'Ad cost of finished ad jobs, at the marketers\' own dollar rate, that they have not received yet.'],
         ];
         $othersTotal = array_sum(array_column($belongsToOthers, 'amount'));
         $platformOwn = $cash - $othersTotal;

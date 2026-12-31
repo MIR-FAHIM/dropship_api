@@ -52,7 +52,7 @@ class AdExpertTest extends TestCase
     {
         return $this->putJson('/api/marketer/freelance/ad-profile', $over + [
             'display_name' => 'Shihab', 'experience_years' => 4, 'platforms' => ['facebook', 'tiktok'], 'tracking' => ['pixel'], 'capabilities' => ['funnel'],
-            'niche' => 'gadgets_electronics', 'campaign_type' => 'mixed', 'fee_model' => 'flat', 'fee_flat' => 2010, 'base_dollar_rate' => 140,
+            'niche' => 'gadgets_electronics', 'campaign_type' => 'mixed', 'base_dollar_rate' => 140,
             'min_daily_budget_usd' => 2, 'launch_hours_min' => 24, 'launch_hours_max' => 72, 'scaling_note' => 'Scale after 3 days. Call 01711111111',
         ], $this->h($this->expert));
     }
@@ -115,29 +115,69 @@ class AdExpertTest extends TestCase
     public function test_price_has_the_markup_and_the_dropshipper_sees_only_the_final_price(): void
     {
         $this->saveProfile()->assertOk();
-        // General markup: ৳10 on a dollar, 5% on the charge: 2010 × 1.05 = 2110.5 → 2111
-        $this->assertEquals(['dollar_rate' => 150, 'fee_model' => 'flat', 'fee' => 2111, 'slabs' => []], $this->experts()[0]['price']);
+        // General markup: ৳10 on a dollar. No service charge until an admin sets one.
+        $this->assertEquals(['dollar_rate' => 150, 'fee_model' => 'flat', 'fee' => 0, 'slabs' => []], $this->experts()[0]['price']);
 
-        $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 8, 'fee_markup_percent' => 0], $this->h($this->admin))->assertOk();
+        $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 8, 'service_charge' => 2010], $this->h($this->admin))->assertOk();
         $this->assertEquals([148, 2010], [$this->experts()[0]['price']['dollar_rate'], $this->experts()[0]['price']['fee']]);
 
-        // One expert with their own markup, also zero; null goes back to the general one.
+        // One expert with their own markup and charge, also zero; null goes back to the general one.
         $own = fn (array $b) => $this->patchJson("/api/admin/freelance/experts/{$this->expert->id}", $b, $this->h($this->admin))->assertOk();
-        $own(['dollar_markup' => 0, 'fee_markup_percent' => 10])->assertJsonPath('data.price.base_dollar_rate', 140);
+        $own(['dollar_markup' => 0, 'fee_model' => 'flat', 'fee_flat' => 2211])->assertJsonPath('data.price.base_dollar_rate', 140);
         $this->assertEquals([140, 2211], [$this->experts()[0]['price']['dollar_rate'], $this->experts()[0]['price']['fee']]);
         $own(['dollar_markup' => null]);
-        $this->assertEquals(148, $this->experts()[0]['price']['dollar_rate']);
+        $this->assertEquals([148, 2211], [$this->experts()[0]['price']['dollar_rate'], $this->experts()[0]['price']['fee']]);
+        $own(['fee_model' => 'flat', 'fee_flat' => 0]);
+        $this->assertEquals(0, $this->experts()[0]['price']['fee']);
+        $own(['fee_model' => null]);
+        $this->assertEquals(2010, $this->experts()[0]['price']['fee']);
 
-        $own(['fee_markup_percent' => 5]);
-        $this->saveProfile(['fee_model' => 'slab', 'fee_flat' => null, 'fee_slabs' => [['up_to_usd' => null, 'fee' => 5000], ['up_to_usd' => 500, 'fee' => 3000], ['up_to_usd' => 100, 'fee' => 1000]]])->assertOk();
-        $this->assertEquals([['up_to_usd' => 100, 'fee' => 1050], ['up_to_usd' => 500, 'fee' => 3150], ['up_to_usd' => null, 'fee' => 5250]], $this->experts()[0]['price']['slabs']);
-        $this->saveProfile(['fee_model' => 'slab', 'fee_slabs' => [['up_to_usd' => 100, 'fee' => 1], ['up_to_usd' => 100, 'fee' => 2]]])->assertUnprocessable();
-        $this->saveProfile(['fee_flat' => null])->assertUnprocessable();
+        $own(['fee_model' => 'slab', 'fee_slabs' => [['up_to_usd' => null, 'fee' => 5000], ['up_to_usd' => 500, 'fee' => 3000], ['up_to_usd' => 100, 'fee' => 1000]]]);
+        $this->assertEquals([['up_to_usd' => 100, 'fee' => 1000], ['up_to_usd' => 500, 'fee' => 3000], ['up_to_usd' => null, 'fee' => 5000]], $this->experts()[0]['price']['slabs']);
+        foreach ([['fee_model' => 'slab', 'fee_slabs' => [['up_to_usd' => 100, 'fee' => 1], ['up_to_usd' => 100, 'fee' => 2]]], ['fee_model' => 'slab'], ['fee_model' => 'flat'], ['fee_model' => 'flat', 'fee_flat' => -1]] as $bad) {
+            $this->patchJson("/api/admin/freelance/experts/{$this->expert->id}", $bad, $this->h($this->admin))->assertUnprocessable();
+        }
+        $this->patchJson("/api/admin/freelance/experts/{$this->expert->id}", ['verified_spend_usd' => 5], $this->h($this->admin))->assertOk();
+        $this->assertSame('slab', $this->experts()[0]['price']['fee_model'], 'saving something else keeps the charge');
+        $this->assertFalse(Notification::where('send_to', $this->expert->id)->where('text', 'like', '%charge%')->exists());
+        $this->saveProfile(['base_dollar_rate' => 141])->assertOk();
         $this->assertTrue(Notification::where('send_to', $this->admin->id)->where('title', 'Ad expert changed the price')->exists());
     }
 
-    public function test_marketer_can_not_set_the_markup_or_the_checked_spend(): void
+    /** Dropshippers see the same price after the update as before it, and the old numbers can come back. */
+    public function test_the_update_turns_the_old_charge_into_the_final_one(): void
     {
+        $profile = fn (string $name, array $fees) => MarketerProfile::create(['user_id' => User::factory()->create()->id, 'display_name' => $name, 'base_dollar_rate' => 140] + $fees);
+        $flat = $profile('Flat', ['fee_model' => 'flat', 'fee_flat' => 2010]);
+        $own = $profile('Own', ['fee_model' => 'flat', 'fee_flat' => 15]);
+        $own->forceFill(['fee_markup_percent' => 10])->save();
+        $steps = $profile('Steps', ['fee_model' => 'slab', 'fee_slabs' => [['up_to_usd' => 100, 'fee' => 1000], ['up_to_usd' => null, 'fee' => 5001]]]);
+        $none = $profile('None', []);
+        $fees = fn () => array_map(fn ($p) => ($f = $p->fresh())->fee_slabs ? array_column($f->fee_slabs, 'fee') : $f->fee_flat, [$flat, $own, $steps, $none]);
+        $before = $fees();
+
+        $update = require database_path('migrations/2026_12_31_000003_service_charge_belongs_to_resellerbrain.php');
+        $update->down(); // it ran on the empty test database
+        $update->up();
+        $this->assertEquals([2111, 17, [1050, 5252], null], $fees()); // 2110.5, 16.5, 5251.05 rounded up
+        $this->assertEquals([100, null], array_column($steps->fresh()->fee_slabs, 'up_to_usd'));
+        $update->up();
+        $this->assertEquals([2111, 17, [1050, 5252], null], $fees(), 'the percent is added only once');
+        $update->down();
+        $this->assertEquals($before, $fees());
+    }
+
+    public function test_marketer_can_not_set_the_markup_the_charge_or_the_checked_spend(): void
+    {
+        $this->patchJson("/api/admin/freelance/experts/{$this->expert->id}", ['fee_model' => 'flat', 'fee_flat' => 777], $this->h($this->admin))->assertOk();
+        $this->saveProfile(['fee_model' => 'flat', 'fee_flat' => 5])->assertOk();
+        $this->assertEquals(777, MarketerProfile::where('user_id', $this->expert->id)->value('fee_flat'));
+        foreach (['ad-profile', 'profile'] as $page) {
+            $mine = $this->getJson("/api/marketer/freelance/{$page}", $this->h($this->expert))->assertOk()->getContent();
+            foreach (['777', 'fee_', 'markup', 'service_charge'] as $secret) {
+                $this->assertStringNotContainsString($secret, $mine);
+            }
+        }
         $this->saveProfile(['dollar_markup' => 0, 'fee_markup_percent' => 0, 'verified_spend_usd' => 900000, 'freelance_verified_at' => null, 'level' => 'mid'])->assertOk();
         $p = MarketerProfile::where('user_id', $this->expert->id)->first();
         $this->assertSame([null, null, null, 'pro'], [$p->dollar_markup, $p->fee_markup_percent, $p->verified_spend_usd, $p->level]);
@@ -145,7 +185,7 @@ class AdExpertTest extends TestCase
 
         $manager = User::factory()->create(['user_type' => 'product manager', 'role' => 'product manager', 'banned' => 0]);
         foreach ([$this->expert, $this->dropshipper, $manager] as $u) {
-            $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 1, 'fee_markup_percent' => 1], $this->h($u))->assertForbidden();
+            $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 1, 'service_charge' => 1], $this->h($u))->assertForbidden();
             $this->getJson("/api/admin/freelance/experts/{$this->expert->id}", $this->h($u))->assertForbidden();
         }
         $this->getJson('/api/dropshipper/freelance/experts', $this->h($this->expert))->assertForbidden();
@@ -193,6 +233,7 @@ class AdExpertTest extends TestCase
 
     public function test_request_to_an_expert_goes_to_the_admin_and_keeps_the_rates_of_that_day(): void
     {
+        $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 10, 'service_charge' => 2111], $this->h($this->admin))->assertOk();
         $this->saveProfile()->assertOk();
         $send = fn () => $this->postJson('/api/dropshipper/freelance/hires', ['expert_id' => $this->profileId(), 'brief' => 'Ads for my watch.', 'details' => $this->form()], $this->h($this->dropshipper));
         $res = $send()->assertCreated();
@@ -206,12 +247,12 @@ class AdExpertTest extends TestCase
         // A second expert is a different request, although neither has a service.
         $two = User::factory()->create(['user_type' => 'marketer', 'role' => 'marketer', 'banned' => 0]);
         $p2 = MarketerProfile::create(['user_id' => $two->id, 'application_status' => 'approved', 'freelance_listed' => true, 'skills' => ['ad_marketer'],
-            'display_name' => 'Rafi', 'fee_model' => 'flat', 'fee_flat' => 1000, 'base_dollar_rate' => 130]);
+            'display_name' => 'Rafi', 'base_dollar_rate' => 130]);
         $p2->forceFill(['freelance_verified_at' => now()])->save();
         $this->postJson('/api/dropshipper/freelance/hires', ['expert_id' => $p2->id, 'brief' => 'Ads please.', 'details' => $this->form()], $this->h($this->dropshipper))->assertCreated();
 
         $this->saveProfile(['base_dollar_rate' => 145])->assertOk();
-        $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 20, 'fee_markup_percent' => 20], $this->h($this->admin))->assertOk();
+        $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 20, 'service_charge' => 20], $this->h($this->admin))->assertOk();
         $q = $this->getJson("/api/admin/freelance/hires/{$id}", $this->h($this->admin))->assertOk()->json('data.quote');
         $this->assertEquals([140, 10, 150, 2111], [$q['base_dollar_rate'], $q['dollar_markup'], $q['dollar_rate'], $q['fee']]);
         foreach (['/api/dropshipper/freelance/hires', "/api/dropshipper/freelance/hires/{$id}"] as $url) {

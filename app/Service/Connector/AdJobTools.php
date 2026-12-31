@@ -101,7 +101,7 @@ trait AdJobTools
         return [
             'guide' => file_get_contents(resource_path('guides/ad-jobs-admin.md')),
             'settings_today' => [
-                'markup_for_experts' => ['taka_on_each_dollar' => $general['dollar_markup'], 'percent_on_service_charge' => $general['fee_markup_percent'], 'note' => 'An expert or a job can have its own.'],
+                'prices' => ['resellerbrain_taka_on_each_dollar' => $general['dollar_markup'], 'service_charge_of_a_job' => $general['service_charge'], 'note' => 'An expert or a job can have its own. The whole service charge is for ResellerBrain; the expert gets only their own dollar rate.'],
                 'recharge_charges' => array_map(fn ($m) => ['method' => $m['name'], 'dropshippers_can_use_it' => $m['on'], 'charge' => $m['type'] === DepositCharge::FIXED ? "{$m['value']} taka" : "{$m['value']}%"], DepositCharge::all()),
                 'charges_were_ever_set' => AppSetting::getValue(DepositCharge::KEY) !== null,
             ],

@@ -21,6 +21,7 @@ use Illuminate\Validation\ValidationException;
  *  3. ResellerBrain pays the marketer before or after the work, in parts if needed.
  *  4. Completed: approved ad cost + service charge leave the wallet. Stopped midway: only the approved ad cost, no service charge.
  * A dropshipper may pay outside the website: an admin records it, and it goes into the wallet as an approved recharge (WalletTopup::collected_outside).
+ * The marketer earns only their own rate for each approved dollar. The whole service charge, and the markup in the rate, is ResellerBrain's (2026-12-31).
  * Never more than the dropshipper agreed to. Locked money is still in the wallet, but not available (OrderAccountingService).
  * Lock order everywhere: the hire row, then the user row.
  */
@@ -257,7 +258,7 @@ class HireMoney
 
     /**
      * What ResellerBrain and each marketer of this job give each other:
-     * earned = approved ad cost (+ own service charge when completed), expected = the whole job when all goes well,
+     * earned = approved dollars at the marketer's own rate (the service charge is ResellerBrain's), expected = the whole job when all goes well,
      * can_pay = the most that can be paid now, due > 0: ResellerBrain will give, < 0: the marketer will give back.
      */
     public function accounts(Hire $hire): Collection
@@ -270,23 +271,20 @@ class HireMoney
         $current = $hire->assign_status === Hire::ASSIGN_ACCEPTED ? (int) $hire->freelancer_id : null;
         $locked = $hire->money_status === Hire::MONEY_LOCKED;
         $price = ExpertPricing::forExpert($hire->quote);
-        $baseFee = $hire->money ? (float) ExpertPricing::estimate($price, $hire->money['usd'])['fee'] : 0.0;
 
         return collect([$current])->merge($spends->pluck('user_id'))->merge($payments->pluck('marketer_id'))->filter()->map(fn ($id) => (int) $id)->unique()->values()
-            ->map(function (int $id) use ($hire, $spends, $payments, $current, $locked, $price, $baseFee) {
+            ->map(function (int $id) use ($hire, $spends, $payments, $current, $locked, $price) {
                 $approved = $spends->where('user_id', $id)->where('status', Spend::APPROVED);
                 $cost = round($approved->sum('cost'), 2);
-                $fee = $id === $current && $hire->charged_fee > 0 ? $baseFee : 0.0;
-                $earned = round($cost + $fee, 2);
-                $expected = $earned;
+                $expected = $cost;
                 if ($id === $current && $locked) {
                     $others = $spends->where('user_id', '!=', $id)->where('status', '!=', Spend::REJECTED)->sum('usd');
-                    $expected = round(max($cost, max(0, $hire->money['usd'] - $others) * $price['dollar_rate']) + $baseFee, 2);
+                    $expected = round(max($cost, max(0, $hire->money['usd'] - $others) * $price['dollar_rate']), 2);
                 }
                 $paid = round($payments->where('marketer_id', $id)->sum(fn (Payment $p) => $p->signed()), 2);
 
-                return ['marketer_id' => $id, 'cost' => $cost, 'fee' => $fee, 'earned' => $earned, 'expected' => $expected, 'paid' => $paid,
-                    'due' => round($earned - $paid, 2), 'can_pay' => max(0, round($expected - $paid, 2)), 'open' => $locked];
+                return ['marketer_id' => $id, 'cost' => $cost, 'earned' => $cost, 'expected' => $expected, 'paid' => $paid,
+                    'due' => round($cost - $paid, 2), 'can_pay' => max(0, round($expected - $paid, 2)), 'open' => $locked];
             });
     }
 

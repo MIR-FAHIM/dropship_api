@@ -6,33 +6,37 @@ use App\Models\AppSetting;
 use App\Models\MarketerProfile;
 
 /**
- * What a dropshipper pays for an ad expert: the expert's own rate + ResellerBrain's markup.
- * General markup: Admin → Freelance marketplace → Prices. One expert can have their own markup.
+ * What a dropshipper pays for an ad job: the expert's own dollar rate + ResellerBrain's markup on it, and ResellerBrain's service charge.
+ * General markup and charge: Admin → Freelance marketplace → Experts. One expert, or one job, can have their own.
  */
 class ExpertPricing
 {
     public const DOLLAR_KEY = 'expert_dollar_markup';
-    public const FEE_KEY = 'expert_fee_markup_percent';
+    public const CHARGE_KEY = 'expert_service_charge';
     public const DEFAULT_DOLLAR_MARKUP = 10.0; // ৳ on each dollar
-    public const DEFAULT_FEE_PERCENT = 5.0;    // % on the service charge, like products
 
-    /** @return array{dollar_markup: float, fee_markup_percent: float} */
+    /** @return array{dollar_markup: float, service_charge: float} */
     public static function general(): array
     {
         return [
             'dollar_markup' => (float) AppSetting::getValue(self::DOLLAR_KEY, (string) self::DEFAULT_DOLLAR_MARKUP),
-            'fee_markup_percent' => (float) AppSetting::getValue(self::FEE_KEY, (string) self::DEFAULT_FEE_PERCENT),
+            'service_charge' => (float) AppSetting::getValue(self::CHARGE_KEY, '0'), // ৳ for a job, when the expert's page has no other charge
         ];
     }
 
-    /** Has the expert set a dollar rate and a service charge? */
+    /** Has the expert set a dollar rate? That is their whole price: the service charge is ResellerBrain's. */
     public static function isSet(?MarketerProfile $p): bool
     {
-        return $p && $p->base_dollar_rate > 0
-            && ($p->fee_model === 'flat' ? $p->fee_flat !== null : ($p->fee_model === 'slab' && !empty($p->fee_slabs)));
+        return $p && $p->base_dollar_rate > 0;
     }
 
-    /** Everything, for admins and to keep with a hire: base, markup and what the dropshipper sees. */
+    /** Has the admin set a service charge for this expert's jobs? If not: the general one. */
+    public static function hasOwnCharge(MarketerProfile $p): bool
+    {
+        return $p->fee_model === 'flat' ? $p->fee_flat !== null : ($p->fee_model === 'slab' && !empty($p->fee_slabs));
+    }
+
+    /** Everything, for admins and to keep with a hire: the expert's rate, our markup and what the dropshipper gives. */
     public static function full(MarketerProfile $p, ?array $general = null): ?array
     {
         if (!self::isSet($p)) {
@@ -40,21 +44,16 @@ class ExpertPricing
         }
         $general ??= self::general();
         $dollarMarkup = $p->dollar_markup ?? $general['dollar_markup'];
-        $percent = $p->fee_markup_percent ?? $general['fee_markup_percent'];
-        // Service charges are shown in whole taka, rounded up like product prices.
-        $fee = fn ($base) => (float) ceil(round((float) $base * (1 + $percent / 100), 2));
+        $own = self::hasOwnCharge($p);
+        $slab = $own && $p->fee_model === 'slab';
 
         return [
             'base_dollar_rate' => (float) $p->base_dollar_rate,
             'dollar_markup' => (float) $dollarMarkup,
             'dollar_rate' => round((float) $p->base_dollar_rate + $dollarMarkup, 2),
-            'fee_model' => $p->fee_model,
-            'fee_markup_percent' => (float) $percent,
-            'base_fee' => $p->fee_model === 'flat' ? (float) $p->fee_flat : null,
-            'fee' => $p->fee_model === 'flat' ? $fee($p->fee_flat) : null,
-            'slabs' => $p->fee_model === 'slab' ? array_map(fn ($s) => [
-                'up_to_usd' => $s['up_to_usd'], 'base_fee' => (float) $s['fee'], 'fee' => $fee($s['fee']),
-            ], $p->fee_slabs) : [],
+            'fee_model' => $slab ? 'slab' : 'flat',
+            'fee' => $slab ? null : (float) ($own ? $p->fee_flat : $general['service_charge']),
+            'slabs' => $slab ? array_map(fn ($s) => ['up_to_usd' => $s['up_to_usd'], 'fee' => (float) $s['fee']], $p->fee_slabs) : [],
         ];
     }
 
@@ -77,7 +76,7 @@ class ExpertPricing
 
     /**
      * The price of one job: with the dollar rate and the service charge an admin set for it (HireForm: dollar_rate, service_charge or service_charge_percent).
-     * The charge is what the dropshipper gives. The expert gets their own charge from it, but never more than the dropshipper gives.
+     * The charge is ResellerBrain's; the expert gets nothing of it.
      * list_fee keeps the normal charge, to go back to it.
      */
     public static function forJob(?array $full, ?array $details): ?array
@@ -96,10 +95,9 @@ class ExpertPricing
         if ($charge === null) {
             return $full;
         }
-        $own = self::estimate(self::forExpert($full), $usd)['fee'] ?? 0.0;
-        $list = array_intersect_key($full, ['fee_model' => 1, 'base_fee' => 1, 'fee' => 1, 'slabs' => 1]);
+        $list = array_intersect_key($full, ['fee_model' => 1, 'fee' => 1, 'slabs' => 1]);
 
-        return ['fee_model' => 'flat', 'base_fee' => min($own, $charge), 'fee' => $charge, 'slabs' => [], 'list_fee' => $list] + $full;
+        return ['fee_model' => 'flat', 'fee' => $charge, 'slabs' => [], 'list_fee' => $list] + $full;
     }
 
     /** Only the prices a dropshipper may see: no base rate, no markup. */
@@ -113,14 +111,17 @@ class ExpertPricing
         ];
     }
 
-    /** What the expert gets, in the same shape as the dropshipper's price: own rate and charge, without our markup. */
+    /**
+     * What the expert gets: their own rate for each dollar really spent, nothing else. The whole service charge is ResellerBrain's (user's rule, 2026-12-31),
+     * also in jobs from before that rule, whose saved price still has a base_fee. Same shape as the dropshipper's price.
+     */
     public static function forExpert(?array $full): ?array
     {
         return $full === null ? null : [
             'dollar_rate' => $full['base_dollar_rate'],
-            'fee_model' => $full['fee_model'],
-            'fee' => $full['base_fee'],
-            'slabs' => array_map(fn ($s) => ['up_to_usd' => $s['up_to_usd'], 'fee' => $s['base_fee']], $full['slabs']),
+            'fee_model' => 'flat',
+            'fee' => 0.0,
+            'slabs' => [],
         ];
     }
 

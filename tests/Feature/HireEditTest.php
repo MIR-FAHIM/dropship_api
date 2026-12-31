@@ -40,8 +40,8 @@ class HireEditTest extends TestCase
         $this->withoutMiddleware(ThrottleRequests::class);
         AppSetting::setValue(ExpertPricing::DOLLAR_KEY, '5'); // so the normal rate is 150
         $this->admin = User::factory()->create(['user_type' => 'admin', 'role' => 'admin', 'banned' => 0]);
-        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 145, 15);
-        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 160, 15);
+        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 145, 16);
+        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 160, 16);
         $this->dropshipper = User::factory()->create(['name' => 'Nabila Rahman', 'user_type' => 'dropshipper', 'banned' => 0, 'business_name' => 'Nabila Fashion House', 'phone' => '01822222222', 'email' => 'nabila@shop.example']);
         $vendor = Vendor::create(['user_id' => User::factory()->create(['user_type' => 'vendor', 'banned' => 0])->id, 'shop_name' => 'Secret Supplier', 'is_active' => 1]);
         $category = Category::create(['name' => 'Gadgets', 'slug' => 'gadgets']);
@@ -196,7 +196,7 @@ class HireEditTest extends TestCase
         $this->assertEquals([true, 155, 636], [$offer['same_expert'], $offer['quote']['dollar_rate'], $offer['estimate']['total']]);
         $this->price($id, ['agree' => true, 'total' => 636])->assertOk();
         $job = $this->getJson("/api/marketer/freelance/hires/{$id}", $this->h($this->shihab))->assertOk();
-        $this->assertEquals([145, 595], [$job->json('data.quote.dollar_rate'), $job->json('data.estimate.total')]);
+        $this->assertEquals([145, 580], [$job->json('data.quote.dollar_rate'), $job->json('data.estimate.total')]);
         foreach (['155', 'markup', 'dollar_rate":150'] as $secret) {
             $this->assertStringNotContainsString($secret, $job->getContent());
         }
@@ -212,7 +212,7 @@ class HireEditTest extends TestCase
             $this->check($id, $this->spend($id, $usd)->assertCreated()->json('data.money.spends.0.id'))->assertOk();
         }
         $m = $this->setStatus($id, 'completed')->assertOk()->json('data.money');
-        $this->assertEquals([620, 16, 41], [$m['charged_ads'], $m['charged_fee'], $m['income']]); // 4 × 10 + 1
+        $this->assertEquals([620, 16, 56], [$m['charged_ads'], $m['charged_fee'], $m['income']]); // 4 × 10 + 16
         $this->assertEquals(364, $this->wallet()['net_balance']);
         $this->change($id, ['days' => 3])->assertUnprocessable();
     }
@@ -313,14 +313,14 @@ class HireEditTest extends TestCase
         $this->setStatus($id, 'active')->assertOk();
         $this->check($id, $this->spend($id, 4)->json('data.money.spends.0.id'))->assertOk();
 
-        // A higher charge waits for the dropshipper's yes. The expert keeps their own 15 of it.
+        // A higher charge waits for the dropshipper's yes. It is all for ResellerBrain.
         $this->change($id, ['service_charge' => 50])->assertOk()->assertJsonPath('data.money.need.total', 670);
         $this->setStatus($id, 'completed')->assertUnprocessable();
         $this->agree($id, 670)->assertOk();
         // A lower one counts at once.
         $this->change($id, ['service_charge' => 10])->assertOk();
         $m = $this->setStatus($id, 'completed')->assertOk()->json('data.money');
-        $this->assertEquals([620, 10, 590, 40], [$m['charged_ads'], $m['charged_fee'], $m['accounts'][0]['earned'], $m['income']]);
+        $this->assertEquals([620, 10, 580, 50], [$m['charged_ads'], $m['charged_fee'], $m['accounts'][0]['earned'], $m['income']]);
         $this->assertEquals(370, $this->wallet()['available_balance']);
     }
 
@@ -332,9 +332,9 @@ class HireEditTest extends TestCase
         foreach ([-1, 101, 'x'] as $bad) {
             $this->edit($id, ['service_charge_percent' => $bad])->assertUnprocessable()->assertJsonValidationErrors('service_charge_percent');
         }
-        // 10% of ৳620. The expert keeps their own 15.
+        // 10% of ৳620, all for ResellerBrain.
         $a = $this->change($id, ['service_charge_percent' => 10])->assertOk()->json('data');
-        $this->assertEquals([62, 682, 595, [null, 10]], [$a['estimate']['fee'], $a['estimate']['total'], $a['expert_estimate']['total'], $a['history'][0]['data']['service_charge_percent']]);
+        $this->assertEquals([62, 682, 580, [null, 10]], [$a['estimate']['fee'], $a['estimate']['total'], $a['expert_estimate']['total'], $a['history'][0]['data']['service_charge_percent']]);
         // It follows the budget and the rate; part of a taka is rounded up.
         $this->change($id, ['days' => 3])->assertOk()->assertJsonPath('data.estimate.fee', 93);
         $this->change($id, ['days' => 2, 'dollar_rate' => 156])->assertOk()->assertJsonPath('data.estimate.fee', 63); // 62.4
@@ -357,14 +357,53 @@ class HireEditTest extends TestCase
         $this->change($id, ['service_charge_percent' => null])->assertOk()->assertJsonPath('data.estimate.total', 636);
     }
 
+    /** Request 2 on the live site: agreed and started while the expert still got their own ৳15 of the charge. */
+    public function test_a_job_locked_before_the_charge_was_ours_pays_the_expert_only_the_rate(): void
+    {
+        $this->recharge(1000);
+        $id = $this->oldRequest();
+        $this->edit($id, ['dollar_rate' => null])->assertOk();
+        $quote = ['base_dollar_rate' => 145, 'dollar_markup' => 5, 'dollar_rate' => 150, 'fee_model' => 'flat', 'fee_markup_percent' => 5, 'base_fee' => 15, 'fee' => 16, 'slabs' => []];
+        FreelanceHire::find($id)->forceFill(['status' => 'active', 'assign_status' => 'accepted', 'accepted_at' => now(), 'quote' => $quote,
+            'money_status' => 'locked', 'locked_ads' => 600, 'locked_fee' => 16,
+            'money' => ['usd' => 4, 'dollar_rate' => 150, 'agreed_at' => now()->toIso8601String()]])->save();
+        $admin = fn () => $this->getJson("/api/admin/freelance/hires/{$id}", $this->h($this->admin))->assertOk()->json('data');
+
+        $a = $admin();
+        $this->assertEquals([true, 616, 580, 580, 580], [$a['money']['agreed'], $a['estimate']['total'], $a['expert_estimate']['total'], $a['money']['accounts'][0]['expected'], $a['money']['accounts'][0]['can_pay']]);
+        $this->assertNull($this->mine($id)['money']['to_agree']); // no second yes
+        $this->assertEquals([16, 616], [$this->mine($id)['quote']['fee'], $this->mine($id)['estimate']['total']]);
+        $this->assertEquals(384, $this->wallet()['available_balance']);
+        $job = $this->getJson("/api/marketer/freelance/hires/{$id}", $this->h($this->shihab))->assertOk();
+        $this->assertEquals([145, 0, 580], [$job->json('data.quote.dollar_rate'), $job->json('data.quote.fee'), $job->json('data.estimate.total')]);
+        foreach ([$job->getContent(), $this->getJson('/api/marketer/freelance/hires', $this->h($this->shihab))->getContent(), $a['whatsapp_text']] as $body) {
+            foreach (['595', '616', '"fee":16', '"fee":15', 'locked_fee', 'base_fee', 'markup', 'সার্ভিস চার্জ', 'income'] as $secret) {
+                $this->assertStringNotContainsString($secret, $body);
+            }
+        }
+        $this->assertStringContainsString('580', $a['whatsapp_text']);
+        $pay = fn (float $amount) => $this->postJson("/api/admin/freelance/hires/{$id}/payments", ['marketer_id' => $this->shihab->id, 'direction' => 'out', 'amount' => $amount, 'method' => 'cash', 'paid_at' => now('Asia/Dhaka')->toDateString()], $this->h($this->admin));
+        $pay(581)->assertUnprocessable();
+
+        // Changing the charge of the expert or the general one does not touch a job that is agreed.
+        $this->putJson('/api/admin/freelance/pricing', ['dollar_markup' => 9, 'service_charge' => 99], $this->h($this->admin))->assertOk();
+        $this->assertEquals([true, 616], [$admin()['money']['agreed'], $admin()['estimate']['total']]);
+
+        $this->check($id, $this->spend($id, 4)->assertCreated()->json('data.money.spends.0.id'))->assertOk();
+        $m = $this->setStatus($id, 'completed')->assertOk()->json('data.money');
+        $this->assertEquals([600, 16, 580, 580, 36], [$m['charged_ads'], $m['charged_fee'], $m['accounts'][0]['earned'], $m['accounts'][0]['due'], $m['income']]);
+        $pay(580)->assertCreated()->assertJsonPath('data.money.accounts.0.due', 0);
+        $this->assertEquals(384, $this->wallet()['net_balance']);
+    }
+
     public function test_a_job_charge_replaces_the_steps_and_the_steps_come_back(): void
     {
-        $full = ['fee_model' => 'slab', 'base_dollar_rate' => 145, 'dollar_rate' => 150, 'dollar_markup' => 5, 'base_fee' => null, 'fee' => null,
-            'slabs' => [['up_to_usd' => 100, 'base_fee' => 200, 'fee' => 210], ['up_to_usd' => null, 'base_fee' => 500, 'fee' => 525]]];
+        $full = ['fee_model' => 'slab', 'base_dollar_rate' => 145, 'dollar_rate' => 150, 'dollar_markup' => 5, 'fee' => null,
+            'slabs' => [['up_to_usd' => 100, 'fee' => 210], ['up_to_usd' => null, 'fee' => 525]]];
         $d = ['daily_budget_usd' => 50, 'days' => 4, 'service_charge' => 300]; // $200: the second step
         $p = ExpertPricing::forJob($full, $d);
-        $this->assertEquals(['flat', 300, 300, []], [$p['fee_model'], $p['fee'], $p['base_fee'], $p['slabs']]);
-        $this->assertEquals([600, 500], [ExpertPricing::forJob($p, ['service_charge' => 600] + $d)['fee'], ExpertPricing::forJob($p, ['service_charge' => 600] + $d)['base_fee']]);
+        $this->assertEquals(['flat', 300, []], [$p['fee_model'], $p['fee'], $p['slabs']]);
+        $this->assertEquals(600, ExpertPricing::forJob($p, ['service_charge' => 600] + $d)['fee']);
         $this->assertEquals($full, ExpertPricing::forJob($p, ['service_charge' => null] + $d));
     }
 
@@ -409,11 +448,11 @@ class HireEditTest extends TestCase
             $this->act($this->shihab, 'PUT', 'ad-profile', $body, $other)->assertForbidden();
         }
         $this->act($this->dropshipper, 'PUT', 'ad-profile', $body)->assertNotFound(); // only experts
-        $this->act($this->shihab, 'PUT', 'ad-profile', $body)->assertOk()->assertJsonPath('data.profile.fee_flat', 0);
+        $this->act($this->shihab, 'PUT', 'ad-profile', $body)->assertOk()->assertJsonMissingPath('data.profile.fee_flat'); // the charge is not in this form
         $this->assertTrue($this->told($this->shihab, 'ResellerBrain updated your profile'));
         $this->assertFalse(Notification::where('title', 'Ad expert changed the price')->exists());
-        $this->assertEquals(0, ExpertPricing::full(MarketerProfile::where('user_id', $this->shihab->id)->first())['fee']);
-        $this->assertEquals(15, MarketerProfile::where('user_id', $this->rafi->id)->value('fee_flat'));
+        $this->assertEquals(16, ExpertPricing::full(MarketerProfile::where('user_id', $this->shihab->id)->first())['fee']);
+        $this->assertEquals(145, MarketerProfile::where('user_id', $this->shihab->id)->value('base_dollar_rate'));
 
         $this->act($this->shihab, 'PUT', 'profile', ['headline' => 'Ads for small shops', 'bio' => 'Runs ads for small shops in Bangladesh.', 'skills' => ['ad_marketer'], 'freelance_listed' => false])
             ->assertOk()->assertJsonPath('data.freelance_listed', false);

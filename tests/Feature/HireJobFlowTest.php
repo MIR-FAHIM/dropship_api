@@ -32,8 +32,8 @@ class HireJobFlowTest extends TestCase
     {
         parent::setUp();
         $this->admin = User::factory()->create(['user_type' => 'admin', 'role' => 'admin', 'banned' => 0]);
-        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 140, 2000);
-        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 130, 1000);
+        $this->shihab = $this->expert('Shihab Karwan', 'Pixel Tiger Agency', 'Shihab', 140, 2100);
+        $this->rafi = $this->expert('Rafi Uddin', 'Blue Ocean Ads', 'Rafi', 130, 1050);
         $this->dropshipper = User::factory()->create(['name' => 'Nabila Rahman', 'user_type' => 'dropshipper', 'banned' => 0, 'business_name' => 'Nabila Fashion House', 'phone' => '01822222222', 'email' => 'nabila@shop.example']);
         $vendor = Vendor::create(['user_id' => User::factory()->create(['user_type' => 'vendor', 'banned' => 0])->id, 'shop_name' => 'Secret Supplier', 'is_active' => 1]);
         $category = Category::create(['name' => 'Gadgets', 'slug' => 'gadgets']);
@@ -142,8 +142,8 @@ class HireJobFlowTest extends TestCase
         $this->assertArrayNotHasKey('video_link', $offered->json('data.details'));
         $this->assertTrue($offered->json('data.details.has_website'));
         $this->assertSame('Round dial.', $offered->json('data.product.description'));
-        $this->assertEquals(['dollar_rate' => 140, 'fee_model' => 'flat', 'fee' => 2000, 'slabs' => []], $offered->json('data.quote'));
-        $this->assertEquals(9000, $offered->json('data.estimate.total'));
+        $this->assertEquals(['dollar_rate' => 140, 'fee_model' => 'flat', 'fee' => 0, 'slabs' => []], $offered->json('data.quote'));
+        $this->assertEquals(7000, $offered->json('data.estimate.total'));
         $secrets = ['01822222222', 'nabila', 'markup', 'Supplier', '2100'];
         foreach ([$offered->getContent(), json_encode($this->jobs($this->shihab)), json_encode($this->getJson("/api/admin/freelance/hires/{$id}", $this->h($this->admin))->json('data.whatsapp_text'))] as $body) {
             foreach ($secrets as $s) {
@@ -265,7 +265,7 @@ class HireJobFlowTest extends TestCase
         $this->assign($id, $this->rafi)->assertUnprocessable();
         $rafi->update(['platforms' => json_encode(['facebook']), 'freelance_verified_at' => null]);
         $this->assign($id, $this->rafi)->assertUnprocessable();
-        $rafi->update(['freelance_verified_at' => now(), 'base_dollar_rate' => 140, 'fee_flat' => 2000]);
+        $rafi->update(['freelance_verified_at' => now(), 'base_dollar_rate' => 140, 'fee_flat' => 2100]);
         $this->assign($id, $this->rafi)->assertOk()->assertJsonPath('data.assign_status', 'offered');
         $this->assign($id, $this->rafi)->assertUnprocessable();
         $this->postJson("/api/admin/freelance/hires/{$id}/assign", ['expert_id' => $this->shihab->id], $this->h($this->rafi))->assertForbidden();

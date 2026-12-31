@@ -137,7 +137,7 @@ class HireForm
         return isset($details['dollar_rate']) ? round((float) $details['dollar_rate'], 2) : null;
     }
 
-    /** The service charge an admin set for this job (0 is a charge too), or null: the expert's normal one. */
+    /** The service charge an admin set for this job (0 is a charge too), or null: the normal one. */
     public static function charge(?array $details): ?float
     {
         return isset($details['service_charge']) ? round((float) $details['service_charge'], 2) : null;
@@ -237,8 +237,7 @@ class HireForm
                 $lines[] = 'ভিডিও: ' . ($d['video'] === 'needed' ? 'বানাতে হবে' : 'আছে');
             }
             if ($price) {
-                $e = ExpertPricing::estimate($price, $usd);
-                $lines[] = "আপনার রেট: \$1 = ৳{$price['dollar_rate']}, সার্ভিস চার্জ ৳{$e['fee']}";
+                $lines[] = "আপনার রেট: \$1 = ৳{$price['dollar_rate']}, পুরো বাজেটে ৳" . ExpertPricing::estimate($price, $usd)['total'];
             }
         }
         $lines[] = 'বিস্তারিত: ' . $text->clean($hire->brief);
