@@ -5,10 +5,14 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\FreelanceHire;
 use App\Models\WalletTopup;
+use App\Service\AdminAlertService;
 use App\Service\DepositCharge;
+use App\Service\FirebasePushNotificationService;
 use App\Service\NotificationService;
 use App\Service\OrderAccountingService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class WalletTopupController extends Controller
 {
@@ -39,6 +43,35 @@ class WalletTopupController extends Controller
             'message' => $message,
             'errors'  => $errors,
         ], $code);
+    }
+
+    /** The admin's answer to a recharge: bell notification and a push. Neither can undo the answer. */
+    private function tellDropshipper(WalletTopup $topup, int $adminId, string $title, string $text): void
+    {
+        $page = '/app/billing/payments';
+        $text = Str::limit($text, 250, '…');
+        $this->notificationService->createNotificationSafely([
+            'title'      => $title,
+            'subtitle'   => $text,
+            'created_by' => $adminId,
+            'send_to'    => $topup->user_id,
+            'is_seen'    => false,
+            'type'       => 'payment',
+            'is_active'  => true,
+            'image'      => null,
+            'module'     => 'wallet',
+            'link'       => $page,
+        ]);
+
+        try {
+            if ($topup->user) {
+                app(FirebasePushNotificationService::class)->sendToUser($topup->user, $title, $text, [
+                    'type' => 'wallet_recharge', 'topup_id' => (string) $topup->id, 'url' => config('app.frontend_url') . $page,
+                ]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Recharge push failed.', ['topup_id' => $topup->id, 'exception' => $e->getMessage()]);
+        }
     }
 
     /** GET /wallet/topup/methods — how a dropshipper can pay, with the charge of each method. */
@@ -104,17 +137,16 @@ class WalletTopupController extends Controller
 
             $formattedAmount = number_format((float) $topup->amount, 2, '.', '');
 
-            // Notify Admin of new topup request
-            $this->notificationService->createAdminNotifications([
-                'title'      => 'New Wallet Recharge Request',
-                'subtitle'   => "Reseller submitted wallet recharge of {$formattedAmount} BDT via {$topup->payment_method} (Trx: {$topup->trx_id})." . ($topup->charge > 0 ? ' With the charge, check that ' . number_format($topup->amount + $topup->charge, 2, '.', '') . ' BDT came.' : ''),
-                'created_by' => $userId,
-                'is_seen'    => false,
-                'type'       => 'payment',
-                'is_active'  => true,
-                'image'      => null,
-                'module'     => 'wallet',
-            ]);
+            // Tell the admins: bell notification and a push to their phones
+            $user = $topup->user;
+            app(AdminAlertService::class)->send(
+                'New Wallet Recharge Request',
+                Str::limit($user?->business_name ?: $user?->name ?: 'Dropshipper', 60) . " submitted wallet recharge of {$formattedAmount} BDT via {$topup->payment_method} (Trx: {$topup->trx_id})." . ($topup->charge > 0 ? ' With the charge, check that ' . number_format($topup->amount + $topup->charge, 2, '.', '') . ' BDT came.' : ''),
+                ['type' => 'wallet_recharge', 'topup_id' => (string) $topup->id, 'user_id' => (string) $topup->user_id],
+                (int) $userId,
+                'payment',
+                'wallet',
+            );
 
             // Notify Reseller request received
             $this->notificationService->createNotificationSafely([
@@ -235,18 +267,7 @@ class WalletTopupController extends Controller
             $topup = $this->orderAccountingService->approveWalletTopup($topup, $adminId, $note);
             $formattedAmount = number_format((float) $topup->amount, 2, '.', '');
 
-            // Notify dropshipper
-            $this->notificationService->createNotificationSafely([
-                'title'      => 'Wallet Recharge Approved',
-                'subtitle'   => "Your wallet recharge of {$formattedAmount} BDT has been verified and added to your balance.",
-                'created_by' => $adminId,
-                'send_to'    => $topup->user_id,
-                'is_seen'    => false,
-                'type'       => 'payment',
-                'is_active'  => true,
-                'image'      => null,
-                'module'     => 'wallet',
-            ]);
+            $this->tellDropshipper($topup, $adminId, 'Wallet Recharge Approved', "Your wallet recharge of {$formattedAmount} BDT has been verified and added to your balance.");
 
             return $this->success('Wallet recharge approved successfully.', $topup);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -276,18 +297,7 @@ class WalletTopupController extends Controller
             $topup = $this->orderAccountingService->rejectWalletTopup($topup, $adminId, $validated['reason']);
             $formattedAmount = number_format((float) $topup->amount, 2, '.', '');
 
-            // Notify dropshipper
-            $this->notificationService->createNotificationSafely([
-                'title'      => 'Wallet Recharge Rejected',
-                'subtitle'   => "Your recharge request of {$formattedAmount} BDT was rejected: {$validated['reason']}.",
-                'created_by' => $adminId,
-                'send_to'    => $topup->user_id,
-                'is_seen'    => false,
-                'type'       => 'payment',
-                'is_active'  => true,
-                'image'      => null,
-                'module'     => 'wallet',
-            ]);
+            $this->tellDropshipper($topup, $adminId, 'Wallet Recharge Rejected', "Your recharge request of {$formattedAmount} BDT was rejected: {$validated['reason']}.");
 
             return $this->success('Wallet recharge rejected successfully.', $topup);
         } catch (\Illuminate\Validation\ValidationException $e) {
