@@ -54,8 +54,9 @@ class PaymentErrorLogTest extends TestCase
     {
         $h = $this->h($this->reseller);
         // Too small: message comes from the field error.
-        $this->postJson('/api/wallet/topup', ['amount' => 10, 'payment_method' => 'bkash', 'trx_id' => 'T-1'], $h)->assertStatus(422);
+        $this->postJson('/api/wallet/topup', ['amount' => 9, 'payment_method' => 'bkash', 'trx_id' => 'T-1'], $h)->assertStatus(422);
         $this->assertStringContainsString('amount', PaymentErrorLog::latest('id')->first()->message);
+        $this->postJson('/api/wallet/topup', ['amount' => 10, 'payment_method' => 'bkash', 'trx_id' => 'T-1'], $h)->assertCreated();
 
         // Advance payment without a trx id, for an order.
         $order = Order::create(['user_id' => $this->reseller->id, 'order_number' => 'ORD-PE-1', 'status' => 1, 'payment_status' => 'unpaid',

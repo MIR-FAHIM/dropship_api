@@ -60,7 +60,7 @@ class WalletTopupController extends Controller
             }
 
             $validated = $request->validate([
-                'amount' => ['required', 'numeric', 'min:50'],
+                'amount' => ['required', 'numeric', 'min:10'],
                 'payment_method' => ['required', 'string', 'max:50'],
                 'trx_id' => ['required', 'string', 'max:100'],
                 'sender_phone' => ['nullable', 'string', 'max:30'],
